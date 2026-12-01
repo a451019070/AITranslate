@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "划词翻译（自用）",
   "version": "0.1.0",
-  "description": "选中网页文字，弹出气泡显示 AI 翻译结果。",
-  "permissions": ["storage"],
+  "description": "划词查看 AI 译文，也可从右键菜单翻译网页并恢复原文。",
+  "permissions": ["storage", "contextMenus"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"
