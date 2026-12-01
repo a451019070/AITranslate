@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "划词翻译（自用）",
+  "version": "0.1.0",
+  "description": "选中网页文字，弹出气泡显示 AI 翻译结果。",
+  "permissions": ["storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "action": {
+    "default_title": "划词翻译 · 设置"
+  }
+}
