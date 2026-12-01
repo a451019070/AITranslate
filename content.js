@@ -16,6 +16,8 @@
   let pageMessage = null;
   let pageButton = null;
   let pageConfirmButton = null;
+  let pageModes = null;
+  let pageMode = 'translated';
   let pageJob = null;
   let pageUsageJob = null;
   let pageChanges = [];
@@ -53,6 +55,7 @@
           right: 16px;
           bottom: 16px;
           display: flex;
+          flex-wrap: wrap;
           align-items: center;
           gap: 12px;
           box-sizing: border-box;
@@ -79,12 +82,21 @@
           cursor: pointer;
         }
         .p .p-confirm { background: #bcd3ff; }
+        .p-modes { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+        .p-modes[hidden] { display: none; }
+        .p-modes button { background: #343e52; color: #eef1f6; }
+        .p-modes button[aria-pressed="true"] { background: #bcd3ff; color: #202a40; }
       </style>
       <div class="b"></div>
       <div class="p" hidden>
         <span role="status"></span>
+        <div class="p-modes" role="group" aria-label="网页翻译显示模式" hidden>
+          <button type="button" data-mode="original" aria-pressed="false">显示原文</button>
+          <button type="button" data-mode="translated" aria-pressed="true">显示译文</button>
+          <button type="button" data-mode="bilingual" aria-pressed="false">双语对照</button>
+        </div>
         <div class="p-actions">
-          <button class="p-confirm" type="button" hidden>继续翻译</button>
+          <button class="p-confirm" type="button" hidden>开始翻译</button>
           <button class="p-action" type="button"></button>
         </div>
       </div>`;
@@ -95,6 +107,11 @@
     pageMessage = pagePanel.querySelector('span');
     pageButton = pagePanel.querySelector('.p-action');
     pageConfirmButton = pagePanel.querySelector('.p-confirm');
+    pageModes = pagePanel.querySelector('.p-modes');
+    pageModes.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-mode]');
+      if (button && !pageModes.hidden) setPageMode(button.dataset.mode);
+    });
     pageConfirmButton.addEventListener('click', (event) => {
       if (event.isTrusted) pageJob?.confirm?.(true);
     });
@@ -207,11 +224,12 @@
     sendResponse({ ok: true });
   });
 
-  function showPageStatus(message, button, canConfirm = false) {
+  function showPageStatus(message, button, canConfirm = false, canSwitchMode = false) {
     ensureUI();
     pageMessage.textContent = message;
     pageButton.textContent = button;
     pageConfirmButton.hidden = !canConfirm;
+    pageModes.hidden = !canSwitchMode;
     pagePanel.hidden = false;
   }
 
@@ -226,10 +244,52 @@
     showPageStatus(`已取消 · ${formatPageUsage(job)}。已发送的请求仍可能计费。`, '关闭');
   }
 
-  function restorePageText() {
-    for (const { node, original, translation } of pageChanges) {
-      if (node.isConnected && node.data === translation) node.data = original;
+  function setPageMode(mode) {
+    if (!['original', 'translated', 'bilingual'].includes(mode)) return;
+    pageMode = mode;
+    for (const change of pageChanges) renderPageChange(change, mode);
+    for (const button of pageModes?.querySelectorAll('button[data-mode]') || []) {
+      button.setAttribute('aria-pressed', String(button.dataset.mode === pageMode));
     }
+  }
+
+  function renderPageChange(change, mode) {
+    const { nodes, translation } = change;
+    change.output?.remove();
+    change.output = null;
+    if (change.originalHost) {
+      change.originalHost.replaceWith(...change.originalHost.childNodes);
+      change.originalHost = null;
+    }
+    if (mode === 'original' || !isPageEntryCurrent(change)) return;
+
+    const output = document.createElement('span');
+    output.setAttribute('translate', 'no');
+    output.setAttribute('data-mytr-translation', '');
+    output.style.cssText = 'display:block;white-space:pre-wrap;margin:0.25em 0;color:inherit;font:inherit;';
+    output.textContent = translation;
+    nodes[nodes.length - 1].after(output);
+    change.output = output;
+
+    if (mode === 'translated') {
+      const originalHost = document.createElement('span');
+      originalHost.setAttribute('translate', 'no');
+      originalHost.style.setProperty('display', 'none', 'important');
+      nodes[0].before(originalHost);
+      originalHost.append(...nodes);
+      change.originalHost = originalHost;
+    }
+  }
+
+  function isPageEntryCurrent({ nodes, sourceText }) {
+    const parent = nodes[0].parentNode;
+    return nodes.every((node, index) => node.isConnected && node.parentNode === parent &&
+      (index === 0 || nodes[index - 1].nextSibling === node)) &&
+      nodes.map((node) => node.nodeType === Node.COMMENT_NODE ? '' : node.textContent).join('') === sourceText;
+  }
+
+  function restorePageText() {
+    for (const change of pageChanges) renderPageChange(change, 'original');
     pageChanges = [];
   }
 
@@ -252,26 +312,35 @@
     if (!body || body.closest(PAGE_SKIP_SELECTOR)) return entries;
 
     const skipElement = (el) => {
-      if (el.matches(PAGE_SKIP_SELECTOR) || el.isContentEditable) return true;
+      if (el === hostEl || el.matches(PAGE_SKIP_SELECTOR) || el.isContentEditable) return true;
       const style = getComputedStyle(el);
       return style.display === 'none' || style.contentVisibility === 'hidden' || style.opacity === '0';
     };
-    if (skipElement(body)) return entries;
-
-    const walker = document.createTreeWalker(body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        if (node.nodeType === Node.ELEMENT_NODE) return skipElement(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
-        const parent = node.parentElement;
-        if (!parent || !HAS_LETTER.test(node.data)) return NodeFilter.FILTER_REJECT;
-        return getComputedStyle(parent).visibility === 'visible' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-      },
-    });
-
-    let node;
-    while ((node = walker.nextNode())) {
-      const original = node.data;
+    const inlineCache = new WeakMap();
+    const isInlineContent = (node) => {
+      if (node.nodeType === Node.TEXT_NODE || node.nodeType === Node.COMMENT_NODE) return true;
+      if (node.nodeType !== Node.ELEMENT_NODE) return false;
+      if (inlineCache.has(node)) return inlineCache.get(node);
+      const style = getComputedStyle(node);
+      const inline = !skipElement(node) && style.visibility === 'visible' &&
+        (style.display === 'inline' || style.display === 'inline-block' || style.display === 'contents') &&
+        !node.matches('img, picture, video, audio, object, embed, button') &&
+        Array.from(node.childNodes).every(isInlineContent);
+      inlineCache.set(node, inline);
+      return inline;
+    };
+    const paragraphText = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) return node.data;
+      if (node.nodeType === Node.COMMENT_NODE) return '';
+      if (node.nodeName === 'BR') return '\n';
+      return Array.from(node.childNodes, paragraphText).join('');
+    };
+    const addParagraph = (nodes) => {
+      const sourceText = nodes.map((node) => node.nodeType === Node.COMMENT_NODE ? '' : node.textContent).join('');
+      const original = nodes.map(paragraphText).join('');
+      if (!HAS_LETTER.test(original)) return;
       const parts = [];
-      const entry = { node, original, parts, remaining: 0 };
+      const entry = { nodes, sourceText, original, parts, remaining: 0 };
       for (const part of splitPageText(original)) {
         const index = parts.push(part) - 1;
         const text = part.trim();
@@ -280,7 +349,22 @@
         entries.push({ entry, index, text, start });
         entry.remaining++;
       }
-    }
+    };
+    const visit = (element) => {
+      if (skipElement(element)) return;
+      let nodes = [];
+      for (const child of element.childNodes) {
+        if (isInlineContent(child) && getComputedStyle(element).visibility === 'visible') {
+          nodes.push(child);
+        } else {
+          addParagraph(nodes);
+          nodes = [];
+          if (child.nodeType === Node.ELEMENT_NODE) visit(child);
+        }
+      }
+      addParagraph(nodes);
+    };
+    visit(body);
     return entries;
   }
 
@@ -369,25 +453,24 @@
       }
       const batches = [...pageBatches(entries)];
       const chars = entries.reduce((total, { text }) => total + text.length, 0);
+      let message = '请选择显示模式，点击“开始翻译”后发送正文。';
       if (chars > PAGE_CONFIRM_CHARS || batches.length >= PAGE_CONFIRM_BATCHES) {
         const [low, high] = estimatePageTokens(entries, batches.length);
         const estimate = `${low.toLocaleString()}–${high.toLocaleString()} Token`;
-        const confirmed = await new Promise((resolve) => {
-          job.confirm = resolve;
-          showPageStatus(
-            `网页较长：约 ${chars.toLocaleString()} 字符，预计分 ${batches.length} 批。\n` +
-            `预计用量：${estimate}（含输入和译文，仅供参考）。\n继续后才会发送正文。`,
-            '取消',
-            true
-          );
-        });
-        job.confirm = null;
-        if (!confirmed || pageJob !== job) return;
+        message = `网页较长：约 ${chars.toLocaleString()} 字符，预计分 ${batches.length} 批。\n` +
+          `预计用量：${estimate}（含输入和译文，仅供参考）。\n` + message;
       }
+      const confirmed = await new Promise((resolve) => {
+        job.confirm = resolve;
+        showPageStatus(message, '取消', true, true);
+        setPageMode(pageMode);
+      });
+      job.confirm = null;
+      if (!confirmed || pageJob !== job) return;
 
       let done = 0;
       for (const batch of batches) {
-        showPageStatus(`网页翻译中… ${Math.floor(done * 100 / entries.length)}% · ${formatPageUsage(job)}`, '取消');
+        showPageStatus(`网页翻译中… ${Math.floor(done * 100 / entries.length)}% · ${formatPageUsage(job)}`, '取消', false, true);
         const result = await requestPageBatch(job, batch);
         if (pageJob !== job) return;
         if (!result?.ok) throw new Error(result?.error || '未收到译文');
@@ -396,17 +479,18 @@
           const part = entry.parts[index];
           entry.parts[index] = part.slice(0, start) + result.texts[i] + part.slice(start + text.length);
           if (--entry.remaining !== 0) return;
-          const { node, original } = entry;
           const translation = entry.parts.join('');
-          if (translation === original || !node.isConnected || node.data !== original) return;
-          node.data = translation;
-          pageChanges.push({ node, original, translation });
+          if (translation === entry.original || !isPageEntryCurrent(entry)) return;
+          const change = { nodes: entry.nodes, sourceText: entry.sourceText, translation };
+          pageChanges.push(change);
+          renderPageChange(change, pageMode);
         });
         done += batch.length;
       }
       const usage = formatPageUsage(job);
-      if (pageChanges.length) showPageStatus(`网页翻译完成 · ${usage}`, '恢复原文');
-      else showPageStatus(`未替换网页文字：译文相同或页面内容已变化 · ${usage}`, '关闭');
+      if (pageChanges.length) {
+        showPageStatus(`网页翻译完成 · ${usage}`, '结束翻译', false, true);
+      } else showPageStatus(`未替换网页文字：译文相同或页面内容已变化 · ${usage}`, '关闭');
     } catch (err) {
       if (pageJob !== job) return;
       restorePageText();
