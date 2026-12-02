@@ -21,6 +21,11 @@
   let pageJob = null;
   let pageUsageJob = null;
   let pageChanges = [];
+  let subtitleEl = null;
+  let subtitleObserver = null;
+  let subtitleEnabled = false;
+  let subtitleVideos = new Map();
+  let subtitleCache = new Map();
 
   function ensureUI() {
     if (box) return box;
@@ -50,6 +55,21 @@
           -webkit-font-smoothing: antialiased;
         }
         .b.err { background: #3a1d20; color: #ffd9dc; }
+        .s {
+          position: fixed;
+          display: none;
+          box-sizing: border-box;
+          max-width: min(85vw, 1000px);
+          padding: 4px 10px;
+          border-radius: 4px;
+          background: rgba(0, 0, 0, .78);
+          color: #fff;
+          font: 22px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+          text-align: center;
+          white-space: pre-wrap;
+          text-shadow: 0 1px 2px #000;
+          pointer-events: none;
+        }
         .p {
           position: fixed;
           right: 16px;
@@ -99,7 +119,8 @@
           <button class="p-confirm" type="button" hidden>开始翻译</button>
           <button class="p-action" type="button"></button>
         </div>
-      </div>`;
+      </div>
+      <div class="s" aria-live="polite"></div>`;
 
     document.documentElement.appendChild(hostEl);
     box = root.querySelector('.b');
@@ -108,6 +129,7 @@
     pageButton = pagePanel.querySelector('.p-action');
     pageConfirmButton = pagePanel.querySelector('.p-confirm');
     pageModes = pagePanel.querySelector('.p-modes');
+    subtitleEl = root.querySelector('.s');
     pageModes.addEventListener('click', (event) => {
       const button = event.target.closest('button[data-mode]');
       if (button && !pageModes.hidden) setPageMode(button.dataset.mode);
@@ -218,10 +240,129 @@
   });
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type === 'toggleVideoSubtitleTranslation') {
+      toggleSubtitleTranslation();
+      sendResponse({ ok: true, enabled: subtitleEnabled });
+      return;
+    }
     if (msg?.type !== 'togglePageTranslation') return;
     if (pageJob || pageChanges.length) stopPageTranslation();
     else void translatePage();
     sendResponse({ ok: true });
+  });
+
+  function toggleSubtitleTranslation() {
+    subtitleEnabled = !subtitleEnabled;
+    ensureUI();
+    if (!subtitleEnabled) {
+      subtitleDiscoveryObserver.disconnect();
+      subtitleVideos.forEach((state, video) => {
+        state.tracks.forEach(({ track, listener }) => track.removeEventListener('cuechange', listener));
+        video.textTracks?.removeEventListener('addtrack', state.trackListListener);
+      });
+      subtitleVideos.clear();
+      subtitleCache.clear();
+      subtitleEl.style.display = 'none';
+      subtitleEl.textContent = '';
+      showPageStatus('视频字幕翻译已关闭', '关闭');
+      return;
+    }
+    subtitleDiscoveryObserver.observe(document.documentElement, { childList: true, subtree: true });
+    discoverSubtitleVideos();
+    if (!subtitleVideos.size) showPageStatus('视频字幕翻译已开启；请启用视频字幕轨道', '关闭');
+    else showPageStatus('视频字幕翻译已开启', '关闭');
+    setTimeout(() => {
+      if (pagePanel && !pageJob && !pageChanges.length) pagePanel.hidden = true;
+    }, 2500);
+  }
+
+  function discoverSubtitleVideos() {
+    if (!subtitleEnabled) return;
+    document.querySelectorAll('video').forEach((video) => {
+      const existingState = subtitleVideos.get(video);
+      if (existingState) {
+        existingState.attachTracks();
+        return;
+      }
+      const state = { tracks: new Map(), requestId: 0, id: Math.random().toString(36).slice(2) };
+      subtitleVideos.set(video, state);
+      const attachTracks = () => {
+        for (const track of video.textTracks || []) {
+          if (state.tracks.has(track)) continue;
+          const listener = () => translateActiveSubtitle(video, track, state);
+          state.tracks.set(track, { track, listener });
+          track.addEventListener('cuechange', listener);
+          listener();
+        }
+      };
+      state.attachTracks = attachTracks;
+      state.trackListListener = attachTracks;
+      video.textTracks?.addEventListener('addtrack', attachTracks);
+      attachTracks();
+    });
+  }
+
+  async function translateActiveSubtitle(video, track, state) {
+    if (!subtitleEnabled || track.mode === 'disabled') return;
+    const activeVideo = [...subtitleVideos.entries()].find(([candidate]) => candidate.isConnected);
+    if (activeVideo && activeVideo[0] !== video) return;
+    const text = Array.from(track.activeCues || [], (cue) => cue.text)
+      .map((part) => part.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim())
+      .filter(Boolean).join(' ');
+    if (!text) {
+      if (subtitleVideos.get(video) === state) {
+        state.requestId++;
+        if (subtitleEl.dataset.videoId === state.id) {
+          subtitleEl.style.display = 'none';
+          subtitleEl.textContent = '';
+        }
+      }
+      return;
+    }
+    const requestId = ++state.requestId;
+    const cacheKey = `${track.language || ''}:${text}`;
+    if (subtitleCache.has(cacheKey)) {
+      renderSubtitle(video, subtitleCache.get(cacheKey));
+      return;
+    }
+    renderSubtitle(video, '字幕翻译中…');
+    try {
+      const result = await chrome.runtime.sendMessage({ type: 'translate', text });
+      if (!subtitleEnabled || subtitleVideos.get(video) !== state || state.requestId !== requestId) return;
+      if (!result?.ok) throw new Error(result?.error || '未知错误');
+      subtitleCache.set(cacheKey, result.text);
+      renderSubtitle(video, result.text);
+    } catch (error) {
+      if (!subtitleEnabled || subtitleVideos.get(video) !== state || state.requestId !== requestId) return;
+      renderSubtitle(video, `字幕翻译失败：${error?.message || String(error)}`);
+    }
+  }
+
+  function renderSubtitle(video, text) {
+    if (!subtitleEl || !video.isConnected) return;
+    const rect = video.getBoundingClientRect();
+    if (!rect.width || !rect.height) {
+      subtitleEl.style.display = 'none';
+      return;
+    }
+    subtitleEl.dataset.videoId = subtitleVideos.get(video)?.id || '';
+    subtitleEl.textContent = text;
+    subtitleEl.style.left = `${Math.max(8, rect.left + rect.width / 2)}px`;
+    subtitleEl.style.top = `${Math.max(8, rect.bottom - 82)}px`;
+    subtitleEl.style.transform = 'translateX(-50%)';
+    subtitleEl.style.display = 'block';
+  }
+
+  const subtitleDiscoveryObserver = new MutationObserver(discoverSubtitleVideos);
+  window.addEventListener('scroll', () => {
+    if (!subtitleEnabled || !subtitleEl || subtitleEl.style.display === 'none') return;
+    const activeVideo = [...subtitleVideos.entries()].find(([video, state]) => video.isConnected && state.id === subtitleEl.dataset.videoId)?.[0];
+    if (activeVideo) renderSubtitle(activeVideo, subtitleEl.textContent);
+  }, { passive: true });
+  window.addEventListener('resize', () => {
+    if (!subtitleEnabled || !subtitleEl || subtitleEl.style.display === 'none') return;
+    const activeVideo = [...subtitleVideos.entries()].find(([video, state]) => video.isConnected && state.id === subtitleEl.dataset.videoId)?.[0];
+    if (activeVideo) renderSubtitle(activeVideo, subtitleEl.textContent);
   });
 
   function showPageStatus(message, button, canConfirm = false, canSwitchMode = false) {
