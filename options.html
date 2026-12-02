@@ -44,11 +44,14 @@
   <select id="preset">
     <option value="">— 手动填写 —</option>
     <option value="deepseek">DeepSeek</option>
+    <option value="zhipu">智谱 GLM（免费模型）</option>
+    <option value="kimi">Kimi（Moonshot）</option>
+    <option value="hunyuan">腾讯混元（TokenHub）</option>
     <option value="ollama">本地 Ollama（零成本）</option>
     <option value="openrouter">OpenRouter</option>
   </select>
 
-  <label>接口地址（OpenAI 兼容，需带 /v1）</label>
+  <label>接口地址（OpenAI 兼容，按服务商填写 /v1 或 /v4）</label>
   <input id="apiBase" placeholder="https://api.deepseek.com/v1">
 
   <label>API Key <span>（本地 Ollama 可留空）</span></label>

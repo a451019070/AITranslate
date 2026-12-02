@@ -143,10 +143,25 @@ async function translatePageBatch(texts) {
   return { ok: false, error: `模型没有按要求返回网页译文（${texts.length} 段）。模型返回：${preview || '(空)'}`, tokensUsed };
 }
 
+// 翻译不需要深度思考；只对明确支持关闭的模型传这个参数。
+function noThinkingFields(cfg) {
+  const base = String(cfg.apiBase || '').toLowerCase();
+  const model = String(cfg.model || '').toLowerCase();
+  if (/tokenhub[^/]*\.(tencentmaas|tencentcloudmaas)\.(com|cn)/.test(base) &&
+      ['hy4-flash', 'hy4', 'hy3'].includes(model)) return { thinking: { type: 'disabled' } };
+  if (/api\.deepseek\.com/.test(base) && /^deepseek-(flash|v4-pro)/.test(model)) return { thinking: { type: 'disabled' } };
+  if (/(api\.moonshot\.cn|api\.kimi\.com)/.test(base) && model === 'kimi-k2.6') return { thinking: { type: 'disabled' } };
+  return {};
+}
+
 async function requestTranslation(input, makePrompt) {
   const cfg = await chrome.storage.local.get(DEFAULTS);
   // 本地 Ollama 不需要 API Key，只有远程服务商才强制填写。
   const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(cfg.apiBase);
+  // Kimi 各模型的 temperature 是固定值，显式传参会报错，所以不传。
+  const isKimi = /^https?:\/\/(api\.moonshot\.cn|api\.kimi\.com)(:\d+)?(\/|$)/i.test(cfg.apiBase);
+  // 翻译用不到深度思考，对支持的模型显式关闭，减少延迟和 token 消耗。
+  const noThinking = noThinkingFields(cfg);
   if (!cfg.apiKey && !isLocal) return { ok: false, error: '还没填 API Key，点浏览器右上角的扩展图标进设置页' };
 
   const url = cfg.apiBase.replace(/\/+$/, '') + '/chat/completions';
@@ -164,7 +179,8 @@ async function requestTranslation(input, makePrompt) {
       },
       body: JSON.stringify({
         model: cfg.model,
-        temperature: 0,
+        ...noThinking,
+        ...(isKimi ? {} : { temperature: 0 }),
         stream: false,
         messages: [
           { role: 'system', content: makePrompt(cfg.target) },

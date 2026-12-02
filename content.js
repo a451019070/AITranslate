@@ -6,6 +6,8 @@
   const PAGE_BATCH_ITEMS = 24;
   const PAGE_CONFIRM_CHARS = 10000;
   const PAGE_CONFIRM_BATCHES = 6;
+  const SUBTITLE_PREFETCH_CUES = 5;
+  const SUBTITLE_PREFETCH_CHARS = 3000;
   const PAGE_SKIP_SELECTOR = 'script, style, noscript, template, iframe, svg, math, canvas, pre, code, textarea, input, select, [hidden], [aria-hidden="true"], [translate="no"], .notranslate';
   const HAS_LETTER = /\p{L}/u;
 
@@ -251,6 +253,19 @@
     sendResponse({ ok: true });
   });
 
+  function normalizeCueText(cue) {
+    return String(cue?.text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function subtitleCacheKey(track, text) {
+    return `${track.language || ''}:${text}`;
+  }
+
+  function isActiveSubtitleVideo(video) {
+    const activeVideo = [...subtitleVideos.entries()].find(([candidate]) => candidate.isConnected);
+    return !activeVideo || activeVideo[0] === video;
+  }
+
   function toggleSubtitleTranslation() {
     subtitleEnabled = !subtitleEnabled;
     ensureUI();
@@ -284,12 +299,15 @@
         existingState.attachTracks();
         return;
       }
-      const state = { tracks: new Map(), requestId: 0, id: Math.random().toString(36).slice(2) };
+      const state = { tracks: new Map(), requestId: 0, prefetchPending: new Set(), id: Math.random().toString(36).slice(2) };
       subtitleVideos.set(video, state);
       const attachTracks = () => {
         for (const track of video.textTracks || []) {
           if (state.tracks.has(track)) continue;
-          const listener = () => translateActiveSubtitle(video, track, state);
+          const listener = () => {
+            translateActiveSubtitle(video, track, state);
+            prefetchFollowingSubtitles(video, track, state);
+          };
           state.tracks.set(track, { track, listener });
           track.addEventListener('cuechange', listener);
           listener();
@@ -303,11 +321,8 @@
   }
 
   async function translateActiveSubtitle(video, track, state) {
-    if (!subtitleEnabled || track.mode === 'disabled') return;
-    const activeVideo = [...subtitleVideos.entries()].find(([candidate]) => candidate.isConnected);
-    if (activeVideo && activeVideo[0] !== video) return;
-    const text = Array.from(track.activeCues || [], (cue) => cue.text)
-      .map((part) => part.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim())
+    if (!subtitleEnabled || track.mode === 'disabled' || !isActiveSubtitleVideo(video)) return;
+    const text = Array.from(track.activeCues || [], normalizeCueText)
       .filter(Boolean).join(' ');
     if (!text) {
       if (subtitleVideos.get(video) === state) {
@@ -320,7 +335,7 @@
       return;
     }
     const requestId = ++state.requestId;
-    const cacheKey = `${track.language || ''}:${text}`;
+    const cacheKey = subtitleCacheKey(track, text);
     if (subtitleCache.has(cacheKey)) {
       renderSubtitle(video, subtitleCache.get(cacheKey));
       return;
@@ -336,6 +351,74 @@
       if (!subtitleEnabled || subtitleVideos.get(video) !== state || state.requestId !== requestId) return;
       renderSubtitle(video, `字幕翻译失败：${error?.message || String(error)}`);
     }
+  }
+
+  function prefetchFollowingSubtitles(video, track, state) {
+    if (!subtitleEnabled || track.mode === 'disabled' || !isActiveSubtitleVideo(video)) return;
+    const cues = track.cues;
+    if (!cues || !cues.length) return;
+    const list = Array.from(cues);
+    const active = Array.from(track.activeCues || []);
+    const now = Number(video.currentTime) || 0;
+    const isActiveNow = (cue) => (Number(cue.startTime) || 0) <= now && now < (Number(cue.endTime) || 0);
+    let startIndex;
+    if (active.length) {
+      // 对象身份或时间区间双重匹配，避免某些站点 activeCues 与 cues 不是同一批对象。
+      const activeIndices = list.reduce((indices, cue, index) => {
+        if (active.includes(cue) || isActiveNow(cue)) indices.push(index);
+        return indices;
+      }, []);
+      if (!activeIndices.length) return;
+      startIndex = Math.max(...activeIndices) + 1;
+    } else {
+      startIndex = list.findIndex((cue) => (Number(cue.startTime) || 0) >= now - 0.05);
+      if (startIndex < 0) return;
+    }
+    // 在每个未来 cue 的开始时刻采样 active 集合，生成的拼接文本与浏览器实际显示一致。
+    // 相接但不重叠的 cue 不会被错误合并，这是之前缓存命不中的原因。
+    const batch = [];
+    let chars = 2;
+    for (let i = startIndex; i < list.length && batch.length < SUBTITLE_PREFETCH_CUES; i++) {
+      const t = Number(list[i].startTime) || 0;
+      const group = list.filter((cue) => (Number(cue.startTime) || 0) <= t && t < (Number(cue.endTime) || 0));
+      const text = group.map(normalizeCueText).filter(Boolean).join(' ');
+      if (!text) continue;
+      const key = subtitleCacheKey(track, text);
+      if (subtitleCache.has(key) || state.prefetchPending.has(key)) continue;
+      const size = JSON.stringify(text).length + 1;
+      if (chars + size > SUBTITLE_PREFETCH_CHARS) break;
+      chars += size;
+      state.prefetchPending.add(key);
+      batch.push({ key, text });
+    }
+    if (!batch.length) return;
+
+    let pending;
+    try {
+      pending = chrome.runtime.sendMessage({
+        type: 'translatePageBatch',
+        texts: batch.map((item) => item.text),
+      });
+    } catch {
+      batch.forEach((item) => state.prefetchPending.delete(item.key));
+      return;
+    }
+    Promise.resolve(pending)
+      .then((result) => {
+        if (!subtitleEnabled || subtitleVideos.get(video) !== state) return;
+        if (!result?.ok || !Array.isArray(result.texts) || result.texts.length !== batch.length) {
+          console.warn('[字幕预取] 批量翻译失败：', result?.error || '返回数量不匹配');
+          return;
+        }
+        batch.forEach((item, index) => {
+          const translated = String(result.texts[index] || '').trim();
+          if (translated) subtitleCache.set(item.key, translated);
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        batch.forEach((item) => state.prefetchPending.delete(item.key));
+      });
   }
 
   function renderSubtitle(video, text) {

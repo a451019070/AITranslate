@@ -4,10 +4,14 @@ const DEFAULTS = {
   apiKey: '',
   model: 'deepseek-flash',
   target: '简体中文',
+  apiKeys: {},
 };
 
 const PRESETS = {
   deepseek: { apiBase: 'https://api.deepseek.com/v1', model: 'deepseek-flash' },
+  zhipu: { apiBase: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4.7-flash' },
+  kimi: { apiBase: 'https://api.moonshot.cn/v1', model: 'kimi-k2.6' },
+  hunyuan: { apiBase: 'https://tokenhub.tencentmaas.com/v1', model: 'hy4-flash' },
   ollama: { apiBase: 'http://localhost:11434/v1', model: 'translategemma:4b' },
   // openrouter: { apiBase: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat' },
 };
@@ -20,18 +24,40 @@ function setMsg(text, cls) {
   $('msg').className = cls || '';
 }
 
-chrome.storage.local.get(DEFAULTS).then((cfg) => {
+// 每个接口地址各存一个 Key，切预设时按地址取回。
+const baseId = (apiBase) => String(apiBase || '').trim().replace(/\/+$/, '').toLowerCase();
+let apiKeys = {};
+
+const ready = chrome.storage.local.get(DEFAULTS).then((cfg) => {
+  apiKeys = { ...(cfg.apiKeys || {}) };
+  // 兼容旧配置：把原来的单个 Key 归到当前接口名下。
+  const id = baseId(cfg.apiBase);
+  if (id && cfg.apiKey && apiKeys[id] === undefined) apiKeys[id] = cfg.apiKey;
   for (const k of KEYS) $(k).value = cfg[k] ?? '';
+  if (id && apiKeys[id] !== undefined) $('apiKey').value = apiKeys[id];
 });
 
-$('preset').addEventListener('change', (event) => {
-  const preset = PRESETS[event.target.value];
+$('preset').addEventListener('change', async (event) => {
+  const select = event.target;
+  const preset = PRESETS[select.value];
   if (!preset) return;
+  await ready;
+
+  const oldId = baseId($('apiBase').value);
+  if (oldId) apiKeys[oldId] = $('apiKey').value.trim();
+
   $('apiBase').value = preset.apiBase;
   $('model').value = preset.model;
+  $('apiKey').value = apiKeys[baseId(preset.apiBase)] ?? '';
+
+  if (await save()) {
+    const name = select.options[select.selectedIndex]?.textContent || '预设';
+    setMsg(`已切换到 ${name} ✓`, 'ok');
+  }
 });
 
 async function save() {
+  await ready;
   const cfg = {};
   for (const k of KEYS) cfg[k] = $(k).value.trim();
 
@@ -43,6 +69,10 @@ async function save() {
     setMsg('模型名不能为空', 'err');
     return false;
   }
+
+  const id = baseId(cfg.apiBase);
+  if (id) apiKeys = { ...apiKeys, [id]: cfg.apiKey };
+  cfg.apiKeys = apiKeys;
 
   await chrome.storage.local.set(cfg);
   setMsg('已保存 ✓', 'ok');
