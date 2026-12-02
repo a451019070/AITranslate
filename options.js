@@ -8,7 +8,7 @@ const DEFAULTS = {
 
 const PRESETS = {
   deepseek: { apiBase: 'https://api.deepseek.com/v1', model: 'deepseek-flash' },
-  ollama: { apiBase: 'http://localhost:11434/v1', model: 'qwen2.5:7b' },
+  ollama: { apiBase: 'http://localhost:11434/v1', model: 'translategemma:4b' },
   // openrouter: { apiBase: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat' },
 };
 
