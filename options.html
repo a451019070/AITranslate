@@ -38,7 +38,7 @@
 </head>
 <body>
   <h1>划词翻译 · 设置</h1>
-  <p class="hint">配置只保存在本机。划词翻译会发送所选文字；在网页右键菜单中选择「翻译网页 / 恢复原文」时，会把网页正文分批发给你选择的服务商。请勿翻译含敏感信息的页面。</p>
+  <p class="hint">配置只保存在本机。划词翻译会发送所选文字；在网页右键菜单中选择「翻译网页 / 恢复原文」时，会把网页正文分批发给所选服务商。「滚动预加载」先翻译当前视口及下方若干屏，继续滚动再按需补翻，只影响发送时机；「整页翻译」仍会分批发完整个页面。预取屏数越大越流畅，但可能产生更多用量。开启视频字幕预取后，也会提前翻译后续字幕。请勿翻译含敏感信息的页面。</p>
 
   <label>服务商预设</label>
   <select id="preset">
@@ -62,6 +62,27 @@
 
   <label>目标语言</label>
   <input id="target" placeholder="简体中文">
+
+  <label>网页翻译方式</label>
+  <select id="pageFetchMode">
+    <option value="scroll">滚动预加载（先翻当前视口及下方若干屏，按需补翻）</option>
+    <option value="all">整页翻译（分批发完整个页面）</option>
+  </select>
+
+  <label>网页预取屏数 <span>（当前视口之外再预取几屏）</span></label>
+  <select id="pagePrefetchScreens">
+    <option value="1">1 屏（默认，约当前视口 + 下方 1 屏）</option>
+    <option value="2">2 屏（更流畅，用量更多）</option>
+    <option value="3">3 屏（最流畅，用量最多）</option>
+  </select>
+
+  <label>视频字幕预取 <span>（缓冲越大，提前翻译越多）</span></label>
+  <select id="subtitlePreset">
+    <option value="off">关闭（逐句翻译，不预取）</option>
+    <option value="fast">激进（5句/批，约8秒缓冲）</option>
+    <option value="balanced">均衡（10句/批，约20秒缓冲）</option>
+    <option value="safe">保守（12句/批，约28秒缓冲）</option>
+  </select>
 
   <div class="row">
     <button id="save">保存</button>

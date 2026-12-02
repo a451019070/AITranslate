@@ -6,7 +6,12 @@
   const PAGE_BATCH_ITEMS = 24;
   const PAGE_CONFIRM_CHARS = 10000;
   const PAGE_CONFIRM_BATCHES = 6;
-  const SUBTITLE_PREFETCH_CUES = 5;
+  const SUBTITLE_PRESETS = {
+    off: { batch: 0, low: 0 },
+    fast: { batch: 5, low: 3 },
+    balanced: { batch: 10, low: 6 },
+    safe: { batch: 12, low: 8 },
+  };
   const SUBTITLE_PREFETCH_CHARS = 3000;
   const PAGE_SKIP_SELECTOR = 'script, style, noscript, template, iframe, svg, math, canvas, pre, code, textarea, input, select, [hidden], [aria-hidden="true"], [translate="no"], .notranslate';
   const HAS_LETTER = /\p{L}/u;
@@ -20,6 +25,8 @@
   let pageConfirmButton = null;
   let pageModes = null;
   let pageMode = 'translated';
+  let pageFetchMode = 'scroll';
+  let pagePrefetchScreens = 1;
   let pageJob = null;
   let pageUsageJob = null;
   let pageChanges = [];
@@ -28,6 +35,28 @@
   let subtitleEnabled = false;
   let subtitleVideos = new Map();
   let subtitleCache = new Map();
+  let subtitlePrefetch = SUBTITLE_PRESETS.balanced;
+  let subtitlePrefetchTimer = null;
+
+  const normalizePrefetchScreens = (value) => Math.min(3, Math.max(1, Number(value) || 1));
+
+  void chrome.storage.local.get({ subtitlePreset: 'balanced', pageFetchMode: 'scroll', pagePrefetchScreens: '1' }).then((cfg) => {
+    subtitlePrefetch = SUBTITLE_PRESETS[cfg.subtitlePreset] || SUBTITLE_PRESETS.balanced;
+    pageFetchMode = cfg.pageFetchMode === 'all' ? 'all' : 'scroll';
+    pagePrefetchScreens = normalizePrefetchScreens(cfg.pagePrefetchScreens);
+  }).catch(() => {});
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes.subtitlePreset) {
+      subtitlePrefetch = SUBTITLE_PRESETS[changes.subtitlePreset.newValue] || SUBTITLE_PRESETS.balanced;
+    }
+    if (changes.pageFetchMode) {
+      pageFetchMode = changes.pageFetchMode.newValue === 'all' ? 'all' : 'scroll';
+    }
+    if (changes.pagePrefetchScreens) {
+      pagePrefetchScreens = normalizePrefetchScreens(changes.pagePrefetchScreens.newValue);
+    }
+  });
 
   function ensureUI() {
     if (box) return box;
@@ -266,10 +295,28 @@
     return !activeVideo || activeVideo[0] === video;
   }
 
+  function startSubtitlePrefetchPolling() {
+    if (subtitlePrefetchTimer) return;
+    subtitlePrefetchTimer = setInterval(() => {
+      if (!subtitleEnabled) return;
+      subtitleVideos.forEach((state, video) => {
+        if (!video.isConnected) return;
+        state.tracks.forEach(({ track }) => prefetchFollowingSubtitles(video, track, state));
+      });
+    }, 1500);
+  }
+
+  function stopSubtitlePrefetchPolling() {
+    if (!subtitlePrefetchTimer) return;
+    clearInterval(subtitlePrefetchTimer);
+    subtitlePrefetchTimer = null;
+  }
+
   function toggleSubtitleTranslation() {
     subtitleEnabled = !subtitleEnabled;
     ensureUI();
     if (!subtitleEnabled) {
+      stopSubtitlePrefetchPolling();
       subtitleDiscoveryObserver.disconnect();
       subtitleVideos.forEach((state, video) => {
         state.tracks.forEach(({ track, listener }) => track.removeEventListener('cuechange', listener));
@@ -284,6 +331,7 @@
     }
     subtitleDiscoveryObserver.observe(document.documentElement, { childList: true, subtree: true });
     discoverSubtitleVideos();
+    startSubtitlePrefetchPolling();
     if (!subtitleVideos.size) showPageStatus('视频字幕翻译已开启；请启用视频字幕轨道', '关闭');
     else showPageStatus('视频字幕翻译已开启', '关闭');
     setTimeout(() => {
@@ -354,7 +402,7 @@
   }
 
   function prefetchFollowingSubtitles(video, track, state) {
-    if (!subtitleEnabled || track.mode === 'disabled' || !isActiveSubtitleVideo(video)) return;
+    if (!subtitleEnabled || !subtitlePrefetch.batch || track.mode === 'disabled' || !isActiveSubtitleVideo(video)) return;
     const cues = track.cues;
     if (!cues || !cues.length) return;
     const list = Array.from(cues);
@@ -376,12 +424,26 @@
     }
     // 在每个未来 cue 的开始时刻采样 active 集合，生成的拼接文本与浏览器实际显示一致。
     // 相接但不重叠的 cue 不会被错误合并，这是之前缓存命不中的原因。
+    const groupTextAt = (index) => {
+      const t = Number(list[index].startTime) || 0;
+      return list.filter((cue) => (Number(cue.startTime) || 0) <= t && t < (Number(cue.endTime) || 0))
+        .map(normalizeCueText).filter(Boolean).join(' ');
+    };
+    // 低水位：剩余未缓存/在飞的句数够用就不发新请求，避免每句都调用 API。
+    let remaining = 0;
+    for (let i = startIndex; i < list.length && remaining < subtitlePrefetch.low; i++) {
+      const text = groupTextAt(i);
+      if (!text) continue;
+      const key = subtitleCacheKey(track, text);
+      if (subtitleCache.has(key) || state.prefetchPending.has(key)) remaining++;
+      else break;
+    }
+    if (remaining >= subtitlePrefetch.low) return;
+
     const batch = [];
     let chars = 2;
-    for (let i = startIndex; i < list.length && batch.length < SUBTITLE_PREFETCH_CUES; i++) {
-      const t = Number(list[i].startTime) || 0;
-      const group = list.filter((cue) => (Number(cue.startTime) || 0) <= t && t < (Number(cue.endTime) || 0));
-      const text = group.map(normalizeCueText).filter(Boolean).join(' ');
+    for (let i = startIndex; i < list.length && batch.length < subtitlePrefetch.batch; i++) {
+      const text = groupTextAt(i);
       if (!text) continue;
       const key = subtitleCacheKey(track, text);
       if (subtitleCache.has(key) || state.prefetchPending.has(key)) continue;
@@ -468,6 +530,40 @@
     showPageStatus(`已取消 · ${formatPageUsage(job)}。已发送的请求仍可能计费。`, '关闭');
   }
 
+  async function confirmPageTranslation(job, scopeEntries, isScroll) {
+    const batches = [...pageBatches(scopeEntries)];
+    const chars = scopeEntries.reduce((total, { text }) => total + text.length, 0);
+    let message;
+    if (isScroll) {
+      const [low, high] = estimatePageTokens(scopeEntries, batches.length);
+      message = `先翻译当前视口及下方约 ${pagePrefetchScreens} 屏：约 ${chars.toLocaleString()} 字符 / ${scopeEntries.length} 段，预计 ${batches.length} 批。\n` +
+        `预计用量：${low.toLocaleString()}–${high.toLocaleString()} Token（仅供参考）。\n` +
+        '向下滚动会继续按需补翻。请选择显示模式，点击“开始翻译”后发送正文。';
+    } else {
+      message = '请选择显示模式，点击“开始翻译”后发送正文。';
+      if (chars > PAGE_CONFIRM_CHARS || batches.length >= PAGE_CONFIRM_BATCHES) {
+        const [low, high] = estimatePageTokens(scopeEntries, batches.length);
+        message = `网页较长：约 ${chars.toLocaleString()} 字符，预计分 ${batches.length} 批。\n` +
+          `预计用量：${low.toLocaleString()}–${high.toLocaleString()} Token（含输入和译文，仅供参考）。\n` + message;
+      }
+    }
+    const confirmed = await new Promise((resolve) => {
+      job.confirm = resolve;
+      showPageStatus(message, '取消', true, true);
+      setPageMode(pageMode);
+    });
+    job.confirm = null;
+    return confirmed;
+  }
+
+  function showPageFailure(job, err, partial = false) {
+    const message = err?.message || String(err);
+    const status = message.includes('Extension context invalidated') ? '扩展已更新，请刷新页面后重试' :
+      `${partial ? '部分翻译失败' : '网页翻译失败'}：${message}`;
+    const suffix = pageChanges.length ? '（已翻内容已保留）' : '';
+    showPageStatus(`${status} · ${formatPageUsage(job)}${suffix}`, pageChanges.length ? '恢复原文' : '关闭', false, true);
+  }
+
   function setPageMode(mode) {
     if (!['original', 'translated', 'bilingual'].includes(mode)) return;
     pageMode = mode;
@@ -520,6 +616,10 @@
   function stopPageTranslation() {
     const job = pageJob;
     pageJob = null;
+    if (job) {
+      job.running = false;
+      removePageScrollListeners(job);
+    }
     job?.confirm?.(false);
     restorePageText();
     if (job?.pending) {
@@ -532,6 +632,7 @@
 
   function collectPageEntries() {
     const entries = [];
+    let entryId = 0;
     const body = document.body;
     if (!body || body.closest(PAGE_SKIP_SELECTOR)) return entries;
 
@@ -564,7 +665,7 @@
       const original = nodes.map(paragraphText).join('');
       if (!HAS_LETTER.test(original)) return;
       const parts = [];
-      const entry = { nodes, sourceText, original, parts, remaining: 0 };
+      const entry = { id: entryId++, nodes, sourceText, original, parts, remaining: 0 };
       for (const part of splitPageText(original)) {
         const index = parts.push(part) - 1;
         const text = part.trim();
@@ -662,8 +763,202 @@
     }
   }
 
+  function applyBatchResult(job, batch, result) {
+    if (!Array.isArray(result?.texts) || result.texts.length !== batch.length) {
+      throw new Error('译文数量不匹配');
+    }
+    batch.forEach(({ entry, index, text, start }, i) => {
+      const part = entry.parts[index];
+      entry.parts[index] = part.slice(0, start) + result.texts[i] + part.slice(start + text.length);
+      if (--entry.remaining !== 0) return;
+      const translation = entry.parts.join('');
+      if (translation === entry.original || !isPageEntryCurrent(entry)) return;
+      const change = { nodes: entry.nodes, sourceText: entry.sourceText, translation };
+      pageChanges.push(change);
+      renderPageChange(change, pageMode);
+    });
+    job.done += batch.length;
+  }
+
+  function pageEntryRect(entry) {
+    const node = entry.nodes[0];
+    let el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    while (el) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width || rect.height) {
+        return { top: rect.top + window.scrollY, bottom: rect.bottom + window.scrollY };
+      }
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  function prefetchRange() {
+    const screens = Math.max(1, Number(pagePrefetchScreens) || 1);
+    return {
+      top: window.scrollY - window.innerHeight * 0.25,
+      bottom: window.scrollY + (1 + screens) * window.innerHeight,
+    };
+  }
+
+  function entriesInPrefetchRange(entries) {
+    const range = prefetchRange();
+    return entries.filter((item) => {
+      const rect = pageEntryRect(item.entry);
+      return rect && rect.bottom >= range.top && rect.top < range.bottom;
+    });
+  }
+
+  function removePageScrollListeners(job) {
+    if (job.raf) {
+      cancelAnimationFrame(job.raf);
+      job.raf = 0;
+    }
+    if (!job.scrollListener) return;
+    window.removeEventListener('scroll', job.scrollListener);
+    window.removeEventListener('resize', job.scrollListener);
+    job.scrollListener = null;
+  }
+
+  function showIdleScrollStatus(job) {
+    if (!job.running || job.failed || job.finished || pageJob !== job) return;
+    showPageStatus(`滚动继续翻译 · 已翻 ${job.done} 段 · ${formatPageUsage(job)}`, '结束翻译', false, true);
+  }
+
+  function failScrollJob(job, err) {
+    if (job.failed || job.finished) return;
+    job.failed = true;
+    job.running = false;
+    removePageScrollListeners(job);
+    if (pageJob === job) pageJob = null;
+    showPageFailure(job, err, true);
+  }
+
+  function finishScrollJob(job) {
+    if (job.failed || job.finished) return;
+    job.finished = true;
+    job.running = false;
+    removePageScrollListeners(job);
+    if (pageJob === job) pageJob = null;
+    const usage = formatPageUsage(job);
+    if (pageChanges.length) {
+      showPageStatus(`网页翻译完成 · ${usage}`, '结束翻译', false, true);
+    } else {
+      showPageStatus(`未替换网页文字：译文相同或页面内容已变化 · ${usage}`, '关闭');
+    }
+  }
+
+  function scheduleVisibleEntries(job) {
+    const range = prefetchRange();
+    for (const entry of job.entryList) {
+      if (job.scheduled.has(entry.id)) continue;
+      const rect = pageEntryRect(entry);
+      if (!rect || rect.bottom < range.top || rect.top >= range.bottom) continue;
+      job.scheduled.add(entry.id);
+      job.queue.push(...(job.itemsByEntry.get(entry.id) || []));
+    }
+  }
+
+  function startScrollPrefetch(job, entries, initial) {
+    job.scheduled = new Set();
+    job.queue = [];
+    job.inFlight = 0;
+    job.running = true;
+    job.failed = false;
+    job.finished = false;
+    job.entryList = [];
+    job.itemsByEntry = new Map();
+    for (const item of entries) {
+      let items = job.itemsByEntry.get(item.entry.id);
+      if (!items) {
+        items = [];
+        job.itemsByEntry.set(item.entry.id, items);
+        job.entryList.push(item.entry);
+      }
+      items.push(item);
+    }
+    const initialIds = new Set();
+    for (const item of initial) {
+      job.queue.push(item);
+      initialIds.add(item.entry.id);
+    }
+    for (const id of initialIds) job.scheduled.add(id);
+
+    job.scrollListener = () => {
+      if (job.raf) return;
+      job.raf = requestAnimationFrame(() => {
+        job.raf = 0;
+        if (!job.running || job.failed || job.finished || pageJob !== job) return;
+        scheduleVisibleEntries(job);
+        void pump(job);
+      });
+    };
+    window.addEventListener('scroll', job.scrollListener, { passive: true });
+    window.addEventListener('resize', job.scrollListener, { passive: true });
+    scheduleVisibleEntries(job);
+    void pump(job);
+  }
+
+  async function pump(job) {
+    if (!job.running || job.failed || job.finished || job.inFlight || pageJob !== job) return;
+    if (!job.queue.length) {
+      showIdleScrollStatus(job);
+      return;
+    }
+    const batch = [...pageBatches(job.queue)][0];
+    if (!batch?.length) {
+      showIdleScrollStatus(job);
+      return;
+    }
+    job.queue.splice(0, batch.length);
+    job.inFlight++;
+    showPageStatus(`网页翻译中… 已翻 ${job.done} 段 · ${formatPageUsage(job)}`, '取消', false, true);
+    try {
+      const result = await requestPageBatch(job, batch);
+      if (!job.running || job.failed || job.finished || pageJob !== job) return;
+      if (!result?.ok) {
+        failScrollJob(job, result?.error || '未收到译文');
+        return;
+      }
+      applyBatchResult(job, batch, result);
+      if (job.done >= job.total) finishScrollJob(job);
+    } catch (err) {
+      if (!job.running || job.failed || pageJob !== job) return;
+      failScrollJob(job, err?.message || String(err));
+    } finally {
+      job.inFlight--;
+      if (job.running && !job.failed && !job.finished && pageJob === job) {
+        if (job.done >= job.total) finishScrollJob(job);
+        else void pump(job);
+      }
+    }
+  }
+
+  async function runAllPageBatches(job, entries) {
+    try {
+      for (const batch of pageBatches(entries)) {
+        showPageStatus(`网页翻译中… ${Math.floor(job.done * 100 / job.total)}% · ${formatPageUsage(job)}`, '取消', false, true);
+        const result = await requestPageBatch(job, batch);
+        if (pageJob !== job) return;
+        if (!result?.ok) throw new Error(result?.error || '未收到译文');
+        applyBatchResult(job, batch, result);
+      }
+      const usage = formatPageUsage(job);
+      if (pageChanges.length) {
+        showPageStatus(`网页翻译完成 · ${usage}`, '结束翻译', false, true);
+      } else {
+        showPageStatus(`未替换网页文字：译文相同或页面内容已变化 · ${usage}`, '关闭');
+      }
+    } catch (err) {
+      if (pageJob === job) showPageFailure(job, err);
+    } finally {
+      if (pageJob === job) pageJob = null;
+    }
+  }
+
   async function translatePage() {
-    const job = { tokens: 0, reported: false, missing: false, pending: false, confirm: null };
+    const job = { tokens: 0, reported: false, missing: false, pending: false, confirm: null, done: 0, total: 0 };
+    const fetchMode = pageFetchMode;
     pageJob = job;
     pageUsageJob = null;
     reqId++;
@@ -673,56 +968,37 @@
       const entries = collectPageEntries();
       if (!entries.length) {
         showPageStatus('没有找到可翻译的网页文字', '关闭');
+        pageJob = null;
         return;
       }
-      const batches = [...pageBatches(entries)];
-      const chars = entries.reduce((total, { text }) => total + text.length, 0);
-      let message = '请选择显示模式，点击“开始翻译”后发送正文。';
-      if (chars > PAGE_CONFIRM_CHARS || batches.length >= PAGE_CONFIRM_BATCHES) {
-        const [low, high] = estimatePageTokens(entries, batches.length);
-        const estimate = `${low.toLocaleString()}–${high.toLocaleString()} Token`;
-        message = `网页较长：约 ${chars.toLocaleString()} 字符，预计分 ${batches.length} 批。\n` +
-          `预计用量：${estimate}（含输入和译文，仅供参考）。\n` + message;
-      }
-      const confirmed = await new Promise((resolve) => {
-        job.confirm = resolve;
-        showPageStatus(message, '取消', true, true);
-        setPageMode(pageMode);
-      });
-      job.confirm = null;
-      if (!confirmed || pageJob !== job) return;
+      job.total = entries.length;
 
-      let done = 0;
-      for (const batch of batches) {
-        showPageStatus(`网页翻译中… ${Math.floor(done * 100 / entries.length)}% · ${formatPageUsage(job)}`, '取消', false, true);
-        const result = await requestPageBatch(job, batch);
-        if (pageJob !== job) return;
-        if (!result?.ok) throw new Error(result?.error || '未收到译文');
-
-        batch.forEach(({ entry, index, text, start }, i) => {
-          const part = entry.parts[index];
-          entry.parts[index] = part.slice(0, start) + result.texts[i] + part.slice(start + text.length);
-          if (--entry.remaining !== 0) return;
-          const translation = entry.parts.join('');
-          if (translation === entry.original || !isPageEntryCurrent(entry)) return;
-          const change = { nodes: entry.nodes, sourceText: entry.sourceText, translation };
-          pageChanges.push(change);
-          renderPageChange(change, pageMode);
-        });
-        done += batch.length;
+      if (fetchMode === 'scroll') {
+        const scope = entriesInPrefetchRange(entries);
+        if (!scope.length) {
+          showPageStatus('当前视口附近没有可翻译的网页文字，请滚动后再试', '关闭');
+          pageJob = null;
+          return;
+        }
+        const confirmed = await confirmPageTranslation(job, scope, true);
+        if (!confirmed || pageJob !== job) {
+          if (pageJob === job) pageJob = null;
+          return;
+        }
+        startScrollPrefetch(job, entries, entriesInPrefetchRange(entries));
+        return;
       }
-      const usage = formatPageUsage(job);
-      if (pageChanges.length) {
-        showPageStatus(`网页翻译完成 · ${usage}`, '结束翻译', false, true);
-      } else showPageStatus(`未替换网页文字：译文相同或页面内容已变化 · ${usage}`, '关闭');
+
+      const confirmed = await confirmPageTranslation(job, entries, false);
+      if (!confirmed || pageJob !== job) {
+        if (pageJob === job) pageJob = null;
+        return;
+      }
+      await runAllPageBatches(job, entries);
     } catch (err) {
       if (pageJob !== job) return;
-      restorePageText();
-      const message = err?.message || String(err);
-      const status = message.includes('Extension context invalidated') ? '扩展已更新，请刷新页面后重试' : '网页翻译失败：' + message;
-      showPageStatus(`${status} · ${formatPageUsage(job)}`, '关闭');
-    } finally {
-      if (pageJob === job) pageJob = null;
+      showPageFailure(job, err);
+      pageJob = null;
     }
   }
 

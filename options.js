@@ -4,6 +4,9 @@ const DEFAULTS = {
   apiKey: '',
   model: 'deepseek-flash',
   target: '简体中文',
+  subtitlePreset: 'balanced',
+  pageFetchMode: 'scroll',
+  pagePrefetchScreens: '1',
   apiKeys: {},
 };
 
@@ -16,7 +19,7 @@ const PRESETS = {
   // openrouter: { apiBase: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat' },
 };
 
-const KEYS = ['apiBase', 'apiKey', 'model', 'target'];
+const KEYS = ['apiBase', 'apiKey', 'model', 'target', 'subtitlePreset', 'pageFetchMode', 'pagePrefetchScreens'];
 const $ = (id) => document.getElementById(id);
 
 function setMsg(text, cls) {
