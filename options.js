@@ -4,6 +4,8 @@ const DEFAULTS = {
   apiKey: '',
   model: 'deepseek-flash',
   target: '简体中文',
+  selectionButtonMode: true,
+  autoSubtitle: true,
   subtitlePreset: 'balanced',
   pageFetchMode: 'scroll',
   pagePrefetchScreens: '1',
@@ -19,7 +21,7 @@ const PRESETS = {
   // openrouter: { apiBase: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat' },
 };
 
-const KEYS = ['apiBase', 'apiKey', 'model', 'target', 'subtitlePreset', 'pageFetchMode', 'pagePrefetchScreens'];
+const KEYS = ['apiBase', 'apiKey', 'model', 'target', 'selectionButtonMode', 'autoSubtitle', 'subtitlePreset', 'pageFetchMode', 'pagePrefetchScreens'];
 const $ = (id) => document.getElementById(id);
 
 function setMsg(text, cls) {
@@ -63,6 +65,8 @@ async function save() {
   await ready;
   const cfg = {};
   for (const k of KEYS) cfg[k] = $(k).value.trim();
+  cfg.selectionButtonMode = String(cfg.selectionButtonMode) === 'true';
+  cfg.autoSubtitle = String(cfg.autoSubtitle) === 'true';
 
   if (cfg.apiBase && !/^https?:\/\//i.test(cfg.apiBase)) {
     setMsg('接口地址要以 http:// 或 https:// 开头', 'err');

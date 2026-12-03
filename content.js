@@ -18,6 +18,9 @@
 
   let hostEl = null;
   let box = null;
+  let translateBtn = null;
+  let pendingSelection = null;
+  let selectionButtonMode = true;
   let reqId = 0;
   let pagePanel = null;
   let pageMessage = null;
@@ -32,6 +35,7 @@
   let pageChanges = [];
   let subtitleEl = null;
   let subtitleObserver = null;
+  let autoSubtitle = true;
   let subtitleEnabled = false;
   let subtitleVideos = new Map();
   let subtitleCache = new Map();
@@ -40,13 +44,20 @@
 
   const normalizePrefetchScreens = (value) => Math.min(3, Math.max(1, Number(value) || 1));
 
-  void chrome.storage.local.get({ subtitlePreset: 'balanced', pageFetchMode: 'scroll', pagePrefetchScreens: '1' }).then((cfg) => {
+  void chrome.storage.local.get({ autoSubtitle: true, subtitlePreset: 'balanced', pageFetchMode: 'scroll', pagePrefetchScreens: '1', selectionButtonMode: true }).then((cfg) => {
     subtitlePrefetch = SUBTITLE_PRESETS[cfg.subtitlePreset] || SUBTITLE_PRESETS.balanced;
     pageFetchMode = cfg.pageFetchMode === 'all' ? 'all' : 'scroll';
     pagePrefetchScreens = normalizePrefetchScreens(cfg.pagePrefetchScreens);
+    selectionButtonMode = cfg.selectionButtonMode !== false;
+    autoSubtitle = cfg.autoSubtitle !== false;
+    if (autoSubtitle) setSubtitleTranslation(true, true);
   }).catch(() => {});
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
+    if (changes.autoSubtitle) {
+      autoSubtitle = changes.autoSubtitle.newValue !== false;
+      setSubtitleTranslation(autoSubtitle, true);
+    }
     if (changes.subtitlePreset) {
       subtitlePrefetch = SUBTITLE_PRESETS[changes.subtitlePreset.newValue] || SUBTITLE_PRESETS.balanced;
     }
@@ -55,6 +66,9 @@
     }
     if (changes.pagePrefetchScreens) {
       pagePrefetchScreens = normalizePrefetchScreens(changes.pagePrefetchScreens.newValue);
+    }
+    if (changes.selectionButtonMode) {
+      selectionButtonMode = changes.selectionButtonMode.newValue !== false;
     }
   });
 
@@ -133,12 +147,26 @@
           cursor: pointer;
         }
         .p .p-confirm { background: #bcd3ff; }
+        .t {
+          position: fixed;
+          display: none;
+          padding: 5px 10px;
+          border: 0;
+          border-radius: 6px;
+          background: #e8efff;
+          color: #202a40;
+          font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+          cursor: pointer;
+          box-shadow: 0 4px 16px rgba(0, 0, 0, .25);
+          pointer-events: auto;
+        }
         .p-modes { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
         .p-modes[hidden] { display: none; }
         .p-modes button { background: #343e52; color: #eef1f6; }
         .p-modes button[aria-pressed="true"] { background: #bcd3ff; color: #202a40; }
       </style>
       <div class="b"></div>
+      <button class="t" type="button">译</button>
       <div class="p" hidden>
         <span role="status"></span>
         <div class="p-modes" role="group" aria-label="网页翻译显示模式" hidden>
@@ -155,6 +183,7 @@
 
     document.documentElement.appendChild(hostEl);
     box = root.querySelector('.b');
+    translateBtn = root.querySelector('.t');
     pagePanel = root.querySelector('.p');
     pageMessage = pagePanel.querySelector('span');
     pageButton = pagePanel.querySelector('.p-action');
@@ -174,6 +203,13 @@
         pageUsageJob = null;
         pagePanel.hidden = true;
       }
+    });
+    translateBtn.addEventListener('click', () => {
+      if (!pendingSelection) return;
+      const { text, rect } = pendingSelection;
+      pendingSelection = null;
+      translateBtn.style.display = 'none';
+      requestTranslation(text, rect);
     });
     return box;
   }
@@ -200,8 +236,57 @@
     b.style.left = Math.round(left) + 'px';
   }
 
+  function showTranslateButton(rect, text) {
+    ensureUI();
+    const btn = translateBtn;
+    pendingSelection = { text, rect };
+    reqId++;
+    btn.style.display = 'block';
+
+    const size = btn.getBoundingClientRect();
+    const gap = 10;
+    let top = rect.bottom + gap;
+    if (top + size.height > window.innerHeight - 8) top = rect.top - size.height - gap;
+    if (top < 8) top = 8;
+    let left = rect.left;
+    if (left + size.width > window.innerWidth - 8) left = window.innerWidth - size.width - 8;
+    if (left < 8) left = 8;
+
+    btn.style.top = Math.round(top) + 'px';
+    btn.style.left = Math.round(left) + 'px';
+  }
+
   function hide() {
     if (box) box.style.display = 'none';
+    if (translateBtn) translateBtn.style.display = 'none';
+  }
+
+  function requestTranslation(text, rect) {
+    const id = ++reqId;
+    show(rect, '翻译中…');
+
+    // 扩展重新加载后，旧页面里的 content script 已失去运行上下文：
+    // 此时 sendMessage 是「同步抛错」而不是返回一个 rejected Promise，
+    // 不 try/catch 兜住就不会走到 .catch，气泡会永远停在「翻译中…」。
+    let pending;
+    try {
+      pending = chrome.runtime.sendMessage({ type: 'translate', text });
+    } catch {
+      show(rect, '扩展已更新，请刷新页面（F5）后再试', true);
+      return;
+    }
+
+    pending
+      .then((res) => {
+        if (id !== reqId) return; // 已被更新的请求覆盖
+        if (res && res.ok) show(rect, res.text);
+        else show(rect, '翻译失败：' + ((res && res.error) || '未知错误'), true);
+      })
+      .catch((err) => {
+        if (id !== reqId) return;
+        const m = (err && err.message) || String(err);
+        show(rect, m.includes('Extension context invalidated') ? '扩展已更新，请刷新页面（F5）后再试' : '翻译失败：' + m, true);
+      });
   }
 
   const inside = (event) => !!(hostEl && event.composedPath().includes(hostEl));
@@ -242,31 +327,8 @@
       }
       if (!rect || (!rect.width && !rect.height)) return;
 
-      const id = ++reqId;
-      show(rect, '翻译中…');
-
-      // 扩展重新加载后，旧页面里的 content script 已失去运行上下文：
-      // 此时 sendMessage 是「同步抛错」而不是返回一个 rejected Promise，
-      // 不 try/catch 兜住就不会走到 .catch，气泡会永远停在「翻译中…」。
-      let pending;
-      try {
-        pending = chrome.runtime.sendMessage({ type: 'translate', text });
-      } catch {
-        show(rect, '扩展已更新，请刷新页面（F5）后再试', true);
-        return;
-      }
-
-      pending
-        .then((res) => {
-          if (id !== reqId) return; // 已被更新的请求覆盖
-          if (res && res.ok) show(rect, res.text);
-          else show(rect, '翻译失败：' + ((res && res.error) || '未知错误'), true);
-        })
-        .catch((err) => {
-          if (id !== reqId) return;
-          const m = (err && err.message) || String(err);
-          show(rect, m.includes('Extension context invalidated') ? '扩展已更新，请刷新页面（F5）后再试' : '翻译失败：' + m, true);
-        });
+      if (selectionButtonMode) showTranslateButton(rect, text);
+      else requestTranslation(text, rect);
     }, 0);
   });
 
@@ -312,8 +374,9 @@
     subtitlePrefetchTimer = null;
   }
 
-  function toggleSubtitleTranslation() {
-    subtitleEnabled = !subtitleEnabled;
+  function setSubtitleTranslation(enabled, silent = false) {
+    if (subtitleEnabled === enabled) return;
+    subtitleEnabled = enabled;
     ensureUI();
     if (!subtitleEnabled) {
       stopSubtitlePrefetchPolling();
@@ -326,17 +389,23 @@
       subtitleCache.clear();
       subtitleEl.style.display = 'none';
       subtitleEl.textContent = '';
-      showPageStatus('视频字幕翻译已关闭', '关闭');
+      if (!silent) showPageStatus('视频字幕翻译已关闭', '关闭');
       return;
     }
     subtitleDiscoveryObserver.observe(document.documentElement, { childList: true, subtree: true });
     discoverSubtitleVideos();
     startSubtitlePrefetchPolling();
-    if (!subtitleVideos.size) showPageStatus('视频字幕翻译已开启；请启用视频字幕轨道', '关闭');
-    else showPageStatus('视频字幕翻译已开启', '关闭');
-    setTimeout(() => {
-      if (pagePanel && !pageJob && !pageChanges.length) pagePanel.hidden = true;
-    }, 2500);
+    if (!silent) {
+      if (!subtitleVideos.size) showPageStatus('视频字幕翻译已开启；请启用视频字幕轨道', '关闭');
+      else showPageStatus('视频字幕翻译已开启', '关闭');
+      setTimeout(() => {
+        if (pagePanel && !pageJob && !pageChanges.length) pagePanel.hidden = true;
+      }, 2500);
+    }
+  }
+
+  function toggleSubtitleTranslation() {
+    setSubtitleTranslation(!subtitleEnabled);
   }
 
   function discoverSubtitleVideos() {
