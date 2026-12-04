@@ -31,6 +31,9 @@ function setMsg(text, cls) {
 
 // 每个接口地址各存一个 Key，切预设时按地址取回。
 const baseId = (apiBase) => String(apiBase || '').trim().replace(/\/+$/, '').toLowerCase();
+// 按已保存的接口地址恢复上次选中的服务商预设。
+const presetIdForBase = (apiBase) =>
+  Object.keys(PRESETS).find((key) => baseId(PRESETS[key].apiBase) === baseId(apiBase)) || '';
 let apiKeys = {};
 
 const ready = chrome.storage.local.get(DEFAULTS).then((cfg) => {
@@ -39,6 +42,7 @@ const ready = chrome.storage.local.get(DEFAULTS).then((cfg) => {
   const id = baseId(cfg.apiBase);
   if (id && cfg.apiKey && apiKeys[id] === undefined) apiKeys[id] = cfg.apiKey;
   for (const k of KEYS) $(k).value = cfg[k] ?? '';
+  $('preset').value = presetIdForBase(cfg.apiBase);
   if (id && apiKeys[id] !== undefined) $('apiKey').value = apiKeys[id];
 });
 
