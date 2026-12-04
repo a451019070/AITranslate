@@ -24,31 +24,34 @@ const pagePrompt = (target) => `你是专业翻译引擎。输入是网页文本
 
 const PAGE_MENU_ID = 'toggle-page-translation';
 const VIDEO_MENU_ID = 'toggle-video-subtitles';
+const PANEL_MENU_ID = 'show-subtitle-transcript';
+
+// 每次后台启动时都确保菜单存在：重新加载扩展代码时 onInstalled 不会触发。
+function ensureContextMenus() {
+  const menus = [
+    { id: PAGE_MENU_ID, title: '翻译网页 / 恢复原文', contexts: ['all'], documentUrlPatterns: ['http://*/*', 'https://*/*', 'file:///*'] },
+    { id: VIDEO_MENU_ID, title: '开启 / 关闭视频字幕翻译（右键）', contexts: ['all'], documentUrlPatterns: ['http://*/*', 'https://*/*'] },
+    { id: PANEL_MENU_ID, title: '查看整集字幕（右侧面板）', contexts: ['all'], documentUrlPatterns: ['http://*/*', 'https://*/*'] },
+  ];
+  for (const options of menus) {
+    chrome.contextMenus.create(options, () => void chrome.runtime.lastError);
+  }
+}
 
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: PAGE_MENU_ID,
-      title: '翻译网页 / 恢复原文',
-      contexts: ['all'],
-      documentUrlPatterns: ['http://*/*', 'https://*/*', 'file:///*'],
-    });
-    chrome.contextMenus.create({
-      id: VIDEO_MENU_ID,
-      title: '开启 / 关闭视频字幕翻译（右键）',
-      contexts: ['all'],
-      documentUrlPatterns: ['http://*/*', 'https://*/*'],
-    });
-  });
+  chrome.contextMenus.removeAll(() => ensureContextMenus());
 });
+
+ensureContextMenus();
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const tabId = tab?.id;
-  if (![PAGE_MENU_ID, VIDEO_MENU_ID].includes(info.menuItemId) || tabId == null) return;
+  if (![PAGE_MENU_ID, VIDEO_MENU_ID, PANEL_MENU_ID].includes(info.menuItemId) || tabId == null) return;
 
   let delivered = false;
   try {
-    const type = info.menuItemId === VIDEO_MENU_ID ? 'toggleVideoSubtitleTranslation' : 'togglePageTranslation';
+    const type = info.menuItemId === PANEL_MENU_ID ? 'showSubtitlePanel'
+      : info.menuItemId === VIDEO_MENU_ID ? 'toggleVideoSubtitleTranslation' : 'togglePageTranslation';
     const result = await chrome.tabs.sendMessage(tabId, { type }, { frameId: 0 });
     delivered = result?.ok === true;
   } catch {

@@ -34,6 +34,10 @@
   let pageUsageJob = null;
   let pageChanges = [];
   let subtitleEl = null;
+  let subtitlePanel = null;
+  let subtitlePanelList = null;
+  let subtitlePanelBinding = null;
+  let subtitlePanelPending = new Set();
   let subtitleObserver = null;
   let autoSubtitle = true;
   let subtitleEnabled = false;
@@ -115,6 +119,56 @@
           text-shadow: 0 1px 2px #000;
           pointer-events: none;
         }
+        .sp {
+          position: fixed;
+          display: block;
+          box-sizing: border-box;
+          width: 320px;
+          max-height: 70vh;
+          overflow-y: auto;
+          scrollbar-width: thin;
+          background: rgba(31, 36, 48, .96);
+          color: #eef1f6;
+          border-radius: 10px;
+          padding-bottom: 6px;
+          font: 13px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+          box-shadow: 0 8px 30px rgba(0, 0, 0, .4);
+          pointer-events: auto;
+        }
+        .sp[hidden] { display: none; }
+        .sp-hd {
+          position: sticky;
+          top: 0;
+          z-index: 1;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 8px;
+          padding: 8px 10px;
+          background: #1f2430;
+          border-bottom: 1px solid #343e52;
+        }
+        .sp-hd strong { font-weight: 600; }
+        .sp-hd button {
+          border: 0;
+          padding: 0 4px;
+          background: transparent;
+          color: #eef1f6;
+          font-size: 18px;
+          line-height: 1;
+          cursor: pointer;
+        }
+        .sp-row {
+          padding: 6px 10px;
+          border-left: 3px solid transparent;
+          cursor: pointer;
+        }
+        .sp-row:hover { background: #2a3345; }
+        .sp-row.active { background: #2f6fed; border-left-color: #bcd3ff; }
+        .sp-row .tm { margin-right: 6px; color: #9aa5b8; font-size: 12px; }
+        .sp-row .orig { display: block; color: #b8c0cc; }
+        .sp-row .tran { display: block; color: #fff; }
+        .sp-row .pending { color: #7d8798; font-style: italic; }
         .p {
           position: fixed;
           right: 16px;
@@ -179,7 +233,14 @@
           <button class="p-action" type="button"></button>
         </div>
       </div>
-      <div class="s" aria-live="polite"></div>`;
+      <div class="s" aria-live="polite"></div>
+      <div class="sp" hidden>
+        <div class="sp-hd">
+          <strong>整集字幕</strong>
+          <button class="sp-close" type="button" title="关闭">×</button>
+        </div>
+        <div class="sp-list"></div>
+      </div>`;
 
     document.documentElement.appendChild(hostEl);
     box = root.querySelector('.b');
@@ -190,6 +251,24 @@
     pageConfirmButton = pagePanel.querySelector('.p-confirm');
     pageModes = pagePanel.querySelector('.p-modes');
     subtitleEl = root.querySelector('.s');
+    subtitlePanel = root.querySelector('.sp');
+    subtitlePanelList = subtitlePanel.querySelector('.sp-list');
+    subtitlePanel.querySelector('.sp-close').addEventListener('click', closeSubtitlePanel);
+    subtitlePanelList.addEventListener('click', (event) => {
+      const row = event.target.closest('.sp-row');
+      if (!row || !subtitlePanelBinding) return;
+      const index = Number(row.dataset.index);
+      const group = subtitlePanelBinding.groups[index];
+      if (!group || !subtitlePanelBinding.video.isConnected) return;
+      try {
+        subtitlePanelBinding.video.currentTime = group.startTime;
+      } catch {}
+    });
+    subtitlePanel.addEventListener('scroll', () => {
+      if (subtitlePanel.scrollTop + subtitlePanel.clientHeight >= subtitlePanel.scrollHeight - 40) {
+        translateMissingPanelRows();
+      }
+    });
     pageModes.addEventListener('click', (event) => {
       const button = event.target.closest('button[data-mode]');
       if (button && !pageModes.hidden) setPageMode(button.dataset.mode);
@@ -338,6 +417,11 @@
       sendResponse({ ok: true, enabled: subtitleEnabled });
       return;
     }
+    if (msg?.type === 'showSubtitlePanel') {
+      const opened = openSubtitlePanel();
+      sendResponse({ ok: opened });
+      return;
+    }
     if (msg?.type !== 'togglePageTranslation') return;
     if (pageJob || pageChanges.length) stopPageTranslation();
     else void translatePage();
@@ -350,6 +434,14 @@
 
   function subtitleCacheKey(track, text) {
     return `${track.language || ''}:${text}`;
+  }
+
+  // 在同一个 cue 的开始时刻采样 active 集合，拼接文本与浏览器实际显示一致。
+  // 预取和整集面板必须共用这套规则，否则缓存 key 对不上。
+  function subtitleGroupTextAt(list, index) {
+    const t = Number(list[index].startTime) || 0;
+    return list.filter((cue) => (Number(cue.startTime) || 0) <= t && t < (Number(cue.endTime) || 0))
+      .map(normalizeCueText).filter(Boolean).join(' ');
   }
 
   function isActiveSubtitleVideo(video) {
@@ -387,6 +479,7 @@
       });
       subtitleVideos.clear();
       subtitleCache.clear();
+      closeSubtitlePanel();
       subtitleEl.style.display = 'none';
       subtitleEl.textContent = '';
       if (!silent) showPageStatus('视频字幕翻译已关闭', '关闭');
@@ -491,17 +584,10 @@
       startIndex = list.findIndex((cue) => (Number(cue.startTime) || 0) >= now - 0.05);
       if (startIndex < 0) return;
     }
-    // 在每个未来 cue 的开始时刻采样 active 集合，生成的拼接文本与浏览器实际显示一致。
-    // 相接但不重叠的 cue 不会被错误合并，这是之前缓存命不中的原因。
-    const groupTextAt = (index) => {
-      const t = Number(list[index].startTime) || 0;
-      return list.filter((cue) => (Number(cue.startTime) || 0) <= t && t < (Number(cue.endTime) || 0))
-        .map(normalizeCueText).filter(Boolean).join(' ');
-    };
     // 低水位：剩余未缓存/在飞的句数够用就不发新请求，避免每句都调用 API。
     let remaining = 0;
     for (let i = startIndex; i < list.length && remaining < subtitlePrefetch.low; i++) {
-      const text = groupTextAt(i);
+      const text = subtitleGroupTextAt(list, i);
       if (!text) continue;
       const key = subtitleCacheKey(track, text);
       if (subtitleCache.has(key) || state.prefetchPending.has(key)) remaining++;
@@ -512,7 +598,7 @@
     const batch = [];
     let chars = 2;
     for (let i = startIndex; i < list.length && batch.length < subtitlePrefetch.batch; i++) {
-      const text = groupTextAt(i);
+      const text = subtitleGroupTextAt(list, i);
       if (!text) continue;
       const key = subtitleCacheKey(track, text);
       if (subtitleCache.has(key) || state.prefetchPending.has(key)) continue;
@@ -545,6 +631,7 @@
           const translated = String(result.texts[index] || '').trim();
           if (translated) subtitleCache.set(item.key, translated);
         });
+        refreshPanelTranslations();
       })
       .catch(() => {})
       .finally(() => {
@@ -562,18 +649,231 @@
     subtitleEl.dataset.videoId = subtitleVideos.get(video)?.id || '';
     subtitleEl.textContent = text;
     subtitleEl.style.left = `${Math.max(8, rect.left + rect.width / 2)}px`;
-    subtitleEl.style.top = `${Math.max(8, rect.bottom - 82)}px`;
+    // 译文上移，与画面底部的原文字幕错开；同时不超出视频宽度，避免盖住右侧面板。
+    subtitleEl.style.top = `${Math.max(8, rect.top + 8, rect.bottom - 150)}px`;
+    subtitleEl.style.maxWidth = `${Math.max(240, Math.min(window.innerWidth * 0.85, 1000, rect.width - 24))}px`;
     subtitleEl.style.transform = 'translateX(-50%)';
     subtitleEl.style.display = 'block';
   }
 
+  function subtitleGroupsForTrack(track) {
+    const cues = track.cues;
+    if (!cues || !cues.length) return [];
+    const list = Array.from(cues);
+    const groups = [];
+    const seen = new Set();
+    for (let i = 0; i < list.length; i++) {
+      const startTime = Number(list[i].startTime) || 0;
+      if (seen.has(startTime)) continue;
+      seen.add(startTime);
+      const text = subtitleGroupTextAt(list, i);
+      if (!text) continue;
+      const endTime = list.reduce((max, cue) => {
+        const s = Number(cue.startTime) || 0;
+        return s <= startTime && startTime < (Number(cue.endTime) || 0) ? Math.max(max, Number(cue.endTime) || 0) : max;
+      }, startTime);
+      groups.push({ startTime, endTime, text });
+    }
+    return groups;
+  }
+
+  function formatSubtitleTime(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+  }
+
+  function positionSubtitlePanel() {
+    if (!subtitlePanel || subtitlePanel.hidden || !subtitlePanelBinding) return;
+    const { video } = subtitlePanelBinding;
+    if (!video.isConnected) return;
+    const rect = video.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const width = subtitlePanel.offsetWidth || 320;
+    let left = rect.right + 12;
+    if (left + width > window.innerWidth - 8) left = rect.left - width - 12;
+    if (left < 8) left = Math.max(8, window.innerWidth - width - 8);
+    const top = Math.max(8, Math.min(rect.top, window.innerHeight - 80));
+    subtitlePanel.style.left = `${Math.round(left)}px`;
+    subtitlePanel.style.top = `${Math.round(top)}px`;
+    subtitlePanel.style.maxHeight = `${Math.max(120, Math.min(window.innerHeight - top - 16, rect.height))}px`;
+  }
+
+  function closeSubtitlePanel() {
+    if (!subtitlePanel || subtitlePanel.hidden) return;
+    const binding = subtitlePanelBinding;
+    if (binding?.timeListener) binding.video.removeEventListener('timeupdate', binding.timeListener);
+    subtitlePanel.hidden = true;
+    subtitlePanelBinding = null;
+    subtitlePanelPending.clear();
+    if (subtitlePanelList) subtitlePanelList.textContent = '';
+  }
+
+  function renderSubtitlePanelRows() {
+    if (!subtitlePanelBinding || !subtitlePanelList) return;
+    const { track, groups } = subtitlePanelBinding;
+    subtitlePanelList.textContent = '';
+    groups.forEach((group, index) => {
+      const row = document.createElement('div');
+      row.className = 'sp-row';
+      row.dataset.index = String(index);
+      const time = document.createElement('span');
+      time.className = 'tm';
+      time.textContent = formatSubtitleTime(group.startTime);
+      row.append(time);
+      const original = document.createElement('span');
+      original.className = 'orig';
+      original.textContent = group.text;
+      row.append(original);
+      const translated = document.createElement('span');
+      const cached = subtitleCache.get(subtitleCacheKey(track, group.text));
+      translated.className = cached ? 'tran' : 'tran pending';
+      translated.textContent = cached || '未翻译';
+      row.append(translated);
+      subtitlePanelList.append(row);
+    });
+    subtitlePanelBinding.lastActive = -1;
+    updateSubtitlePanelHighlight();
+  }
+
+  function refreshPanelTranslations() {
+    if (!subtitlePanelBinding || !subtitlePanelList) return;
+    const { track, groups } = subtitlePanelBinding;
+    const rows = subtitlePanelList.children;
+    groups.forEach((group, index) => {
+      const cached = subtitleCache.get(subtitleCacheKey(track, group.text));
+      if (!cached) return;
+      const cell = rows[index]?.querySelector('.tran');
+      if (!cell || (!cell.classList.contains('pending') && cell.textContent === cached)) return;
+      cell.classList.remove('pending');
+      cell.textContent = cached;
+    });
+  }
+
+  function updateSubtitlePanelHighlight() {
+    if (!subtitlePanelBinding || !subtitlePanelList) return;
+    const { video, groups } = subtitlePanelBinding;
+    const now = Number(video.currentTime) || 0;
+    let active = -1;
+    for (let i = 0; i < groups.length; i++) {
+      if (groups[i].startTime <= now && now < groups[i].endTime) {
+        active = i;
+        break;
+      }
+    }
+    if (active === subtitlePanelBinding.lastActive) return;
+    subtitlePanelBinding.lastActive = active;
+    const rows = subtitlePanelList.children;
+    for (let i = 0; i < rows.length; i++) rows[i].classList.toggle('active', i === active);
+    if (active >= 0) {
+      const row = rows[active];
+      if (row) subtitlePanel.scrollTop = Math.max(0, row.offsetTop - subtitlePanel.clientHeight / 2);
+    }
+  }
+
+  function translateMissingPanelRows() {
+    if (!subtitlePanelBinding) return;
+    const { track, state, groups } = subtitlePanelBinding;
+    const missing = [];
+    let chars = 2;
+    for (let i = 0; i < groups.length; i++) {
+      const key = subtitleCacheKey(track, groups[i].text);
+      if (subtitleCache.has(key) || subtitlePanelPending.has(key) || state.prefetchPending.has(key)) continue;
+      const size = JSON.stringify(groups[i].text).length + 1;
+      if (missing.length >= 24 || chars + size > SUBTITLE_PREFETCH_CHARS) break;
+      chars += size;
+      subtitlePanelPending.add(key);
+      missing.push({ key, text: groups[i].text });
+    }
+    if (!missing.length) return;
+    let pending;
+    try {
+      pending = chrome.runtime.sendMessage({ type: 'translatePageBatch', texts: missing.map((item) => item.text) });
+    } catch {
+      missing.forEach((item) => subtitlePanelPending.delete(item.key));
+      return;
+    }
+    Promise.resolve(pending)
+      .then((result) => {
+        if (!result?.ok || !Array.isArray(result.texts) || result.texts.length !== missing.length) return;
+        missing.forEach((item, index) => {
+          const translated = String(result.texts[index] || '').trim();
+          if (translated) subtitleCache.set(item.key, translated);
+        });
+        refreshPanelTranslations();
+      })
+      .catch(() => {})
+      .finally(() => missing.forEach((item) => subtitlePanelPending.delete(item.key)));
+  }
+
+  function openSubtitlePanel() {
+    ensureUI();
+    if (!subtitleEnabled) setSubtitleTranslation(true, true);
+    let chosen = null;
+    for (const [video, state] of subtitleVideos) {
+      if (!video.isConnected) continue;
+      const rect = video.getBoundingClientRect();
+      const visible = Math.max(0, Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0)) *
+        Math.max(0, Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0));
+      if (!visible) continue;
+      const playing = !video.paused && !video.ended;
+      if (!chosen || (playing && !chosen.playing) || (playing === chosen.playing && visible > chosen.visible)) {
+        chosen = { video, state, playing, visible };
+      }
+    }
+    if (!chosen) {
+      if (!pageJob && !pageChanges.length) showPageStatus('没有找到可见的视频', '关闭');
+      return false;
+    }
+    let chosenTrack = null;
+    for (const { track } of chosen.state.tracks.values()) {
+      if (track.mode === 'disabled') continue;
+      const count = track.cues?.length || 0;
+      if (!chosenTrack || count > chosenTrack.count) chosenTrack = { track, count };
+    }
+    if (!chosenTrack) {
+      if (!pageJob && !pageChanges.length) showPageStatus('没有找到已启用的字幕轨道', '关闭');
+      return false;
+    }
+    const groups = subtitleGroupsForTrack(chosenTrack.track);
+    if (!groups.length) {
+      if (!pageJob && !pageChanges.length) showPageStatus('字幕轨道还没有加载内容', '关闭');
+      return false;
+    }
+    closeSubtitlePanel();
+    const timeListener = () => updateSubtitlePanelHighlight();
+    chosen.video.addEventListener('timeupdate', timeListener);
+    subtitlePanelBinding = {
+      video: chosen.video,
+      track: chosenTrack.track,
+      state: chosen.state,
+      groups,
+      timeListener,
+      lastActive: -1,
+    };
+    renderSubtitlePanelRows();
+    subtitlePanel.hidden = false;
+    positionSubtitlePanel();
+    translateMissingPanelRows();
+    return true;
+  }
+
+  function syncFullscreenHost() {
+    if (!hostEl) return;
+    const target = document.fullscreenElement || document.documentElement;
+    if (hostEl.parentNode !== target) target.appendChild(hostEl);
+    positionSubtitlePanel();
+  }
+
+  document.addEventListener('fullscreenchange', syncFullscreenHost);
   const subtitleDiscoveryObserver = new MutationObserver(discoverSubtitleVideos);
   window.addEventListener('scroll', () => {
+    positionSubtitlePanel();
     if (!subtitleEnabled || !subtitleEl || subtitleEl.style.display === 'none') return;
     const activeVideo = [...subtitleVideos.entries()].find(([video, state]) => video.isConnected && state.id === subtitleEl.dataset.videoId)?.[0];
     if (activeVideo) renderSubtitle(activeVideo, subtitleEl.textContent);
   }, { passive: true });
   window.addEventListener('resize', () => {
+    positionSubtitlePanel();
     if (!subtitleEnabled || !subtitleEl || subtitleEl.style.display === 'none') return;
     const activeVideo = [...subtitleVideos.entries()].find(([video, state]) => video.isConnected && state.id === subtitleEl.dataset.videoId)?.[0];
     if (activeVideo) renderSubtitle(activeVideo, subtitleEl.textContent);
