@@ -35,9 +35,15 @@
   let pageChanges = [];
   let subtitleEl = null;
   let subtitlePanel = null;
+  let subtitlePanelHeader = null;
   let subtitlePanelList = null;
+  let subtitlePanelGrip = null;
   let subtitlePanelBinding = null;
   let subtitlePanelPending = new Set();
+  let subtitlePanelGeometry = null;
+  let subtitlePanelUserAdjusted = false;
+  let subtitlePanelDrag = null;
+  let subtitlePanelResize = null;
   let subtitleObserver = null;
   let autoSubtitle = true;
   let subtitleEnabled = false;
@@ -47,13 +53,27 @@
   let subtitlePrefetchTimer = null;
 
   const normalizePrefetchScreens = (value) => Math.min(3, Math.max(1, Number(value) || 1));
+  const clampNumber = (value, min, max) => Math.min(Math.max(value, min), max);
 
-  void chrome.storage.local.get({ autoSubtitle: true, subtitlePreset: 'balanced', pageFetchMode: 'scroll', pagePrefetchScreens: '1', selectionButtonMode: true }).then((cfg) => {
+  function normalizeSubtitlePanelGeometry(value) {
+    if (!value || typeof value !== 'object') return null;
+    const geometry = {
+      left: Number(value.left),
+      top: Number(value.top),
+      width: Number(value.width),
+      height: Number(value.height),
+    };
+    return Object.values(geometry).every(Number.isFinite) ? geometry : null;
+  }
+
+  void chrome.storage.local.get({ autoSubtitle: true, subtitlePreset: 'balanced', pageFetchMode: 'scroll', pagePrefetchScreens: '1', selectionButtonMode: true, subtitlePanelGeometry: null }).then((cfg) => {
     subtitlePrefetch = SUBTITLE_PRESETS[cfg.subtitlePreset] || SUBTITLE_PRESETS.balanced;
     pageFetchMode = cfg.pageFetchMode === 'all' ? 'all' : 'scroll';
     pagePrefetchScreens = normalizePrefetchScreens(cfg.pagePrefetchScreens);
     selectionButtonMode = cfg.selectionButtonMode !== false;
     autoSubtitle = cfg.autoSubtitle !== false;
+    subtitlePanelGeometry = normalizeSubtitlePanelGeometry(cfg.subtitlePanelGeometry);
+    if (subtitlePanelGeometry && subtitlePanel && !subtitlePanel.hidden) applySubtitlePanelGeometry(subtitlePanelGeometry);
     if (autoSubtitle) setSubtitleTranslation(true, true);
   }).catch(() => {});
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -73,6 +93,10 @@
     }
     if (changes.selectionButtonMode) {
       selectionButtonMode = changes.selectionButtonMode.newValue !== false;
+    }
+    if (changes.subtitlePanelGeometry) {
+      subtitlePanelGeometry = normalizeSubtitlePanelGeometry(changes.subtitlePanelGeometry.newValue);
+      if (subtitlePanelGeometry && subtitlePanel && !subtitlePanel.hidden) applySubtitlePanelGeometry(subtitlePanelGeometry);
     }
   });
 
@@ -121,25 +145,28 @@
         }
         .sp {
           position: fixed;
-          display: block;
+          display: flex;
+          flex-direction: column;
           box-sizing: border-box;
           width: 320px;
-          max-height: 70vh;
-          overflow-y: auto;
-          scrollbar-width: thin;
+          height: 420px;
+          min-width: min(240px, calc(100vw - 16px));
+          min-height: min(160px, calc(100vh - 16px));
+          max-width: calc(100vw - 16px);
+          max-height: calc(100vh - 16px);
+          overflow: hidden;
           background: rgba(31, 36, 48, .96);
           color: #eef1f6;
           border-radius: 10px;
-          padding-bottom: 6px;
           font: 13px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
           box-shadow: 0 8px 30px rgba(0, 0, 0, .4);
           pointer-events: auto;
         }
         .sp[hidden] { display: none; }
         .sp-hd {
-          position: sticky;
-          top: 0;
+          position: relative;
           z-index: 1;
+          flex: 0 0 auto;
           display: flex;
           justify-content: space-between;
           align-items: center;
@@ -147,6 +174,28 @@
           padding: 8px 10px;
           background: #1f2430;
           border-bottom: 1px solid #343e52;
+          cursor: move;
+          user-select: none;
+          touch-action: none;
+        }
+        .sp-list {
+          position: relative;
+          flex: 1 1 auto;
+          min-height: 0;
+          overflow-y: auto;
+          scrollbar-width: thin;
+        }
+        .sp-resize {
+          position: absolute;
+          right: 0;
+          bottom: 0;
+          z-index: 2;
+          width: 18px;
+          height: 18px;
+          cursor: nwse-resize;
+          touch-action: none;
+          background: linear-gradient(135deg, transparent 42%, #6f7c93 42%, #6f7c93 52%, transparent 52%),
+            linear-gradient(135deg, transparent 62%, #6f7c93 62%, #6f7c93 72%, transparent 72%);
         }
         .sp-hd strong { font-weight: 600; }
         .sp-hd button {
@@ -240,6 +289,7 @@
           <button class="sp-close" type="button" title="关闭">×</button>
         </div>
         <div class="sp-list"></div>
+        <div class="sp-resize" title="拖动调整大小"></div>
       </div>`;
 
     document.documentElement.appendChild(hostEl);
@@ -252,8 +302,18 @@
     pageModes = pagePanel.querySelector('.p-modes');
     subtitleEl = root.querySelector('.s');
     subtitlePanel = root.querySelector('.sp');
+    subtitlePanelHeader = subtitlePanel.querySelector('.sp-hd');
     subtitlePanelList = subtitlePanel.querySelector('.sp-list');
+    subtitlePanelGrip = subtitlePanel.querySelector('.sp-resize');
     subtitlePanel.querySelector('.sp-close').addEventListener('click', closeSubtitlePanel);
+    subtitlePanelHeader.addEventListener('pointerdown', startSubtitlePanelDrag);
+    subtitlePanelHeader.addEventListener('pointermove', moveSubtitlePanel);
+    subtitlePanelHeader.addEventListener('pointerup', endSubtitlePanelDrag);
+    subtitlePanelHeader.addEventListener('pointercancel', endSubtitlePanelDrag);
+    subtitlePanelGrip.addEventListener('pointerdown', startSubtitlePanelResize);
+    subtitlePanelGrip.addEventListener('pointermove', resizeSubtitlePanel);
+    subtitlePanelGrip.addEventListener('pointerup', endSubtitlePanelResize);
+    subtitlePanelGrip.addEventListener('pointercancel', endSubtitlePanelResize);
     subtitlePanelList.addEventListener('click', (event) => {
       const row = event.target.closest('.sp-row');
       if (!row || !subtitlePanelBinding) return;
@@ -264,8 +324,8 @@
         subtitlePanelBinding.video.currentTime = group.startTime;
       } catch {}
     });
-    subtitlePanel.addEventListener('scroll', () => {
-      if (subtitlePanel.scrollTop + subtitlePanel.clientHeight >= subtitlePanel.scrollHeight - 40) {
+    subtitlePanelList.addEventListener('scroll', () => {
+      if (subtitlePanelList.scrollTop + subtitlePanelList.clientHeight >= subtitlePanelList.scrollHeight - 40) {
         translateMissingPanelRows();
       }
     });
@@ -691,8 +751,120 @@
     return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
   }
 
+  function saveSubtitlePanelGeometry() {
+    if (!subtitlePanel || subtitlePanel.hidden) return;
+    const rect = subtitlePanel.getBoundingClientRect();
+    subtitlePanelGeometry = {
+      left: Math.round(rect.left),
+      top: Math.round(rect.top),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    };
+    try {
+      chrome.storage.local.set({ subtitlePanelGeometry }, () => void chrome.runtime.lastError);
+    } catch {}
+  }
+
+  function applySubtitlePanelGeometry(geometry) {
+    if (!subtitlePanel) return;
+    const maxWidth = Math.max(160, window.innerWidth - 16);
+    const maxHeight = Math.max(120, window.innerHeight - 16);
+    const width = clampNumber(geometry.width, Math.min(240, maxWidth), maxWidth);
+    const height = clampNumber(geometry.height, Math.min(160, maxHeight), maxHeight);
+    subtitlePanel.style.width = `${Math.round(width)}px`;
+    subtitlePanel.style.height = `${Math.round(height)}px`;
+    subtitlePanel.style.left = `${Math.round(clampNumber(geometry.left, 8, Math.max(8, window.innerWidth - width - 8)))}px`;
+    subtitlePanel.style.top = `${Math.round(clampNumber(geometry.top, 8, Math.max(8, window.innerHeight - height - 8)))}px`;
+  }
+
+  function clampSubtitlePanelToViewport() {
+    if (!subtitlePanel || subtitlePanel.hidden) return;
+    const rect = subtitlePanel.getBoundingClientRect();
+    const base = subtitlePanelGeometry || { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    const maxWidth = Math.max(160, window.innerWidth - 16);
+    const maxHeight = Math.max(120, window.innerHeight - 16);
+    const width = Math.min(base.width, maxWidth);
+    const height = Math.min(base.height, maxHeight);
+    subtitlePanel.style.width = `${Math.round(width)}px`;
+    subtitlePanel.style.height = `${Math.round(height)}px`;
+    subtitlePanel.style.left = `${Math.round(clampNumber(base.left, 8, Math.max(8, window.innerWidth - width - 8)))}px`;
+    subtitlePanel.style.top = `${Math.round(clampNumber(base.top, 8, Math.max(8, window.innerHeight - height - 8)))}px`;
+  }
+
+  function startSubtitlePanelDrag(event) {
+    if (event.button !== 0 || !subtitlePanel || subtitlePanel.hidden || event.target.closest('.sp-close')) return;
+    const rect = subtitlePanel.getBoundingClientRect();
+    subtitlePanelDrag = {
+      pointerId: event.pointerId,
+      offsetX: event.clientX - rect.left,
+      offsetY: event.clientY - rect.top,
+    };
+    subtitlePanelUserAdjusted = true;
+    try { subtitlePanelHeader.setPointerCapture(event.pointerId); } catch {}
+    event.preventDefault();
+  }
+
+  function moveSubtitlePanel(event) {
+    if (!subtitlePanelDrag || event.pointerId !== subtitlePanelDrag.pointerId) return;
+    const width = subtitlePanel.offsetWidth;
+    const height = subtitlePanel.offsetHeight;
+    const left = clampNumber(event.clientX - subtitlePanelDrag.offsetX, 8, Math.max(8, window.innerWidth - width - 8));
+    const top = clampNumber(event.clientY - subtitlePanelDrag.offsetY, 8, Math.max(8, window.innerHeight - height - 8));
+    subtitlePanel.style.left = `${Math.round(left)}px`;
+    subtitlePanel.style.top = `${Math.round(top)}px`;
+    event.preventDefault();
+  }
+
+  function endSubtitlePanelDrag(event) {
+    if (!subtitlePanelDrag || event.pointerId !== subtitlePanelDrag.pointerId) return;
+    try { subtitlePanelHeader.releasePointerCapture(event.pointerId); } catch {}
+    subtitlePanelDrag = null;
+    saveSubtitlePanelGeometry();
+  }
+
+  function startSubtitlePanelResize(event) {
+    if (event.button !== 0 || !subtitlePanel || subtitlePanel.hidden) return;
+    const rect = subtitlePanel.getBoundingClientRect();
+    subtitlePanelResize = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      width: rect.width,
+      height: rect.height,
+    };
+    subtitlePanelUserAdjusted = true;
+    try { subtitlePanelGrip.setPointerCapture(event.pointerId); } catch {}
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  function resizeSubtitlePanel(event) {
+    if (!subtitlePanelResize || event.pointerId !== subtitlePanelResize.pointerId) return;
+    const rect = subtitlePanel.getBoundingClientRect();
+    const minWidth = Math.min(240, Math.max(160, window.innerWidth - 16));
+    const minHeight = Math.min(160, Math.max(120, window.innerHeight - 16));
+    const maxWidth = Math.max(minWidth, window.innerWidth - rect.left - 8);
+    const maxHeight = Math.max(minHeight, window.innerHeight - rect.top - 8);
+    const width = clampNumber(subtitlePanelResize.width + event.clientX - subtitlePanelResize.startX, minWidth, maxWidth);
+    const height = clampNumber(subtitlePanelResize.height + event.clientY - subtitlePanelResize.startY, minHeight, maxHeight);
+    subtitlePanel.style.width = `${Math.round(width)}px`;
+    subtitlePanel.style.height = `${Math.round(height)}px`;
+    event.preventDefault();
+  }
+
+  function endSubtitlePanelResize(event) {
+    if (!subtitlePanelResize || event.pointerId !== subtitlePanelResize.pointerId) return;
+    try { subtitlePanelGrip.releasePointerCapture(event.pointerId); } catch {}
+    subtitlePanelResize = null;
+    saveSubtitlePanelGeometry();
+  }
+
   function positionSubtitlePanel() {
     if (!subtitlePanel || subtitlePanel.hidden || !subtitlePanelBinding) return;
+    if (subtitlePanelGeometry || subtitlePanelUserAdjusted) {
+      clampSubtitlePanelToViewport();
+      return;
+    }
     const { video } = subtitlePanelBinding;
     if (!video.isConnected) return;
     const rect = video.getBoundingClientRect();
@@ -704,7 +876,7 @@
     const top = Math.max(8, Math.min(rect.top, window.innerHeight - 80));
     subtitlePanel.style.left = `${Math.round(left)}px`;
     subtitlePanel.style.top = `${Math.round(top)}px`;
-    subtitlePanel.style.maxHeight = `${Math.max(120, Math.min(window.innerHeight - top - 16, rect.height))}px`;
+    subtitlePanel.style.height = `${Math.round(Math.max(120, Math.min(window.innerHeight - top - 16, rect.height)))}px`;
   }
 
   function closeSubtitlePanel() {
@@ -775,7 +947,7 @@
     for (let i = 0; i < rows.length; i++) rows[i].classList.toggle('active', i === active);
     if (active >= 0) {
       const row = rows[active];
-      if (row) subtitlePanel.scrollTop = Math.max(0, row.offsetTop - subtitlePanel.clientHeight / 2);
+      if (row) subtitlePanelList.scrollTop = Math.max(0, row.offsetTop - subtitlePanelList.clientHeight / 2);
     }
   }
 
@@ -861,6 +1033,7 @@
     };
     renderSubtitlePanelRows();
     subtitlePanel.hidden = false;
+    if (subtitlePanelGeometry) applySubtitlePanelGeometry(subtitlePanelGeometry);
     positionSubtitlePanel();
     translateMissingPanelRows();
     return true;
