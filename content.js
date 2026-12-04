@@ -208,12 +208,18 @@
           cursor: pointer;
         }
         .sp-row {
-          padding: 6px 10px;
-          border-left: 3px solid transparent;
+          margin: 2px 6px;
+          padding: 6px 8px 6px 7px;
+          border-radius: 6px;
           cursor: pointer;
+          transition: background .15s ease, box-shadow .15s ease;
         }
-        .sp-row:hover { background: #2a3345; }
-        .sp-row.active { background: #2f6fed; border-left-color: #bcd3ff; }
+        .sp-row:hover { background: rgba(255, 255, 255, .06); }
+        .sp-row.active {
+          background: linear-gradient(90deg, rgba(72, 133, 255, .42), rgba(72, 133, 255, .18));
+          box-shadow: inset 0 0 0 1px rgba(188, 211, 255, .22);
+        }
+        .sp-row.active .tm { color: #cfe0ff; }
         .sp-row .tm { margin-right: 6px; color: #9aa5b8; font-size: 12px; }
         .sp-row .orig { display: block; color: #b8c0cc; }
         .sp-row .tran { display: block; color: #fff; }
