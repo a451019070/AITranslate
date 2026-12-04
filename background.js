@@ -26,20 +26,68 @@ const PAGE_MENU_ID = 'toggle-page-translation';
 const VIDEO_MENU_ID = 'toggle-video-subtitles';
 const PANEL_MENU_ID = 'show-subtitle-transcript';
 
+let activeTabId = null;
+let videoSubtitleMenuEnabled = null;
+
+const videoSubtitleMenuTitle = (enabled) => enabled
+  ? '关闭本页视频字幕翻译'
+  : '开启本页视频字幕翻译';
+
+function applyVideoSubtitleMenuTitle(enabled = videoSubtitleMenuEnabled === true) {
+  videoSubtitleMenuEnabled = enabled;
+  chrome.contextMenus.update(VIDEO_MENU_ID, { title: videoSubtitleMenuTitle(enabled) },
+    () => void chrome.runtime.lastError);
+}
+
+async function syncVideoSubtitleMenu(tabId) {
+  if (tabId == null) return;
+  try {
+    const result = await chrome.tabs.sendMessage(tabId, { type: 'getVideoSubtitleState' }, { frameId: 0 });
+    if (result?.ok === true) applyVideoSubtitleMenuTitle(result.enabled === true);
+  } catch {
+    // 浏览器限制页面或尚未加载内容脚本的旧页面：保留上一次标题。
+  }
+}
+
+function syncActiveTabSubtitleMenu() {
+  chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+    if (!tab?.id) return;
+    activeTabId = tab.id;
+    void syncVideoSubtitleMenu(tab.id);
+  });
+}
+
 // 每次后台启动时都确保菜单存在：重新加载扩展代码时 onInstalled 不会触发。
 function ensureContextMenus() {
   const menus = [
     { id: PAGE_MENU_ID, title: '翻译网页 / 恢复原文', contexts: ['all'], documentUrlPatterns: ['http://*/*', 'https://*/*', 'file:///*'] },
-    { id: VIDEO_MENU_ID, title: '开启 / 关闭视频字幕翻译（右键）', contexts: ['all'], documentUrlPatterns: ['http://*/*', 'https://*/*'] },
+    { id: VIDEO_MENU_ID, title: videoSubtitleMenuTitle(false), contexts: ['all'], documentUrlPatterns: ['http://*/*', 'https://*/*'] },
     { id: PANEL_MENU_ID, title: '查看整集字幕（右侧面板）', contexts: ['all'], documentUrlPatterns: ['http://*/*', 'https://*/*'] },
   ];
   for (const options of menus) {
-    chrome.contextMenus.create(options, () => void chrome.runtime.lastError);
+    chrome.contextMenus.create(options, () => {
+      void chrome.runtime.lastError;
+      if (options.id === VIDEO_MENU_ID) applyVideoSubtitleMenuTitle();
+    });
   }
+  syncActiveTabSubtitleMenu();
 }
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => ensureContextMenus());
+});
+
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  activeTabId = tabId;
+  void syncVideoSubtitleMenu(tabId);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === 'complete' && tabId === activeTabId) void syncVideoSubtitleMenu(tabId);
+});
+
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (windowId !== chrome.windows.WINDOW_ID_NONE) syncActiveTabSubtitleMenu();
 });
 
 ensureContextMenus();
@@ -54,6 +102,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       : info.menuItemId === VIDEO_MENU_ID ? 'toggleVideoSubtitleTranslation' : 'togglePageTranslation';
     const result = await chrome.tabs.sendMessage(tabId, { type }, { frameId: 0 });
     delivered = result?.ok === true;
+    if (info.menuItemId === VIDEO_MENU_ID && delivered) applyVideoSubtitleMenuTitle(result.enabled === true);
   } catch {
     // 浏览器限制的页面或扩展重载前打开的页面可能没有内容脚本。
   }
@@ -64,8 +113,13 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   ]);
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return;
+
+  if (msg.type === 'videoSubtitleStateChanged') {
+    if (sender.tab?.id === activeTabId) applyVideoSubtitleMenuTitle(msg.enabled === true);
+    return;
+  }
 
   let pending;
   if (msg.type === 'translate') pending = translate(msg.text);

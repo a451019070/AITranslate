@@ -412,6 +412,10 @@
   });
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type === 'getVideoSubtitleState') {
+      sendResponse({ ok: true, enabled: subtitleEnabled });
+      return;
+    }
     if (msg?.type === 'toggleVideoSubtitleTranslation') {
       toggleSubtitleTranslation();
       sendResponse({ ok: true, enabled: subtitleEnabled });
@@ -466,9 +470,14 @@
     subtitlePrefetchTimer = null;
   }
 
+  function notifyVideoSubtitleState() {
+    void chrome.runtime.sendMessage({ type: 'videoSubtitleStateChanged', enabled: subtitleEnabled }).catch(() => {});
+  }
+
   function setSubtitleTranslation(enabled, silent = false) {
     if (subtitleEnabled === enabled) return;
     subtitleEnabled = enabled;
+    notifyVideoSubtitleState();
     ensureUI();
     if (!subtitleEnabled) {
       stopSubtitlePrefetchPolling();
@@ -865,6 +874,7 @@
   }
 
   document.addEventListener('fullscreenchange', syncFullscreenHost);
+  document.addEventListener('contextmenu', notifyVideoSubtitleState, true);
   const subtitleDiscoveryObserver = new MutationObserver(discoverSubtitleVideos);
   window.addEventListener('scroll', () => {
     positionSubtitlePanel();
