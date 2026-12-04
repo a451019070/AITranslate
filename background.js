@@ -25,9 +25,6 @@ const pagePrompt = (target) => `你是专业翻译引擎。输入是网页文本
 const PAGE_MENU_ID = 'toggle-page-translation';
 const VIDEO_MENU_ID = 'toggle-video-subtitles';
 
-// 点击工具栏图标 → 打开设置页
-chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
-
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({

@@ -17,9 +17,10 @@
   ],
   "options_ui": {
     "page": "options.html",
-    "open_in_tab": true
+    "open_in_tab": false
   },
   "action": {
+    "default_popup": "options.html",
     "default_title": "划词翻译 · 设置"
   }
 }
