@@ -15,6 +15,12 @@
       safe: { batch: 12, low: 8 },
     },
     SUBTITLE_PREFETCH_CHARS: 3000,
+    // 译文距视频底部的基准距离，越小越靠近原文字幕。
+    SUBTITLE_BOTTOM_OFFSET: 90,
+    // 原生视频控件（进度条）出现时，浏览器会抬高原生字幕，译文据此额外上移以跟随。
+    SUBTITLE_CONTROL_LIFT: 48,
+    // 播放中鼠标静止多久后认为控件已隐藏。
+    SUBTITLE_CONTROLS_IDLE_MS: 3000,
     PAGE_SKIP_SELECTOR: 'script, style, noscript, template, iframe, svg, math, canvas, pre, code, textarea, input, select, [hidden], [aria-hidden="true"], [translate="no"], .notranslate',
     HAS_LETTER: /\p{L}/u,
   };

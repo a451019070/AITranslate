@@ -41,9 +41,12 @@
           border-radius: 4px;
           background: rgba(0, 0, 0, .78);
           color: #fff;
-          font: 22px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+          font: 16px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
           text-align: center;
-          white-space: pre-wrap;
+          white-space: normal;
+          -webkit-line-clamp: 2;
+          -webkit-box-orient: vertical;
+          overflow: hidden;
           text-shadow: 0 1px 2px #000;
           pointer-events: none;
         }

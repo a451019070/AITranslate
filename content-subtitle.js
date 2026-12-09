@@ -2,7 +2,7 @@
 (() => {
   const app = globalThis.__aitranslate;
   const { state, constants, util } = app;
-  const { SUBTITLE_PREFETCH_CHARS } = constants;
+  const { SUBTITLE_PREFETCH_CHARS, SUBTITLE_BOTTOM_OFFSET, SUBTITLE_CONTROL_LIFT, SUBTITLE_CONTROLS_IDLE_MS } = constants;
   const { clampNumber } = util;
 
   function normalizeCueText(cue) {
@@ -58,6 +58,7 @@
       state.subtitleVideos.forEach((videoState, video) => {
         videoState.tracks.forEach(({ track, listener }) => track.removeEventListener('cuechange', listener));
         video.textTracks?.removeEventListener('addtrack', videoState.trackListListener);
+        detachControlsTracking(video, videoState);
       });
       state.subtitleVideos.clear();
       state.subtitleCache.clear();
@@ -91,8 +92,17 @@
         existingState.attachTracks();
         return;
       }
-      const videoState = { tracks: new Map(), requestId: 0, prefetchPending: new Set(), id: Math.random().toString(36).slice(2) };
+      const videoState = {
+        tracks: new Map(),
+        requestId: 0,
+        prefetchPending: new Set(),
+        id: Math.random().toString(36).slice(2),
+        controlsVisible: true,
+        controlsHideTimer: null,
+        controlListeners: null,
+      };
       state.subtitleVideos.set(video, videoState);
+      attachControlsTracking(video, videoState);
       const attachTracks = () => {
         for (const track of video.textTracks || []) {
           if (videoState.tracks.has(track)) continue;
@@ -222,6 +232,66 @@
       });
   }
 
+  // 原生 <video controls> 的字幕由浏览器渲染，读不到其位置；据此近似推断控件是否显示，
+  // 让译文在进度条出现时同步上移。暂停或鼠标活跃时认为控件显示，播放中静止一段时间后隐藏。
+  function attachControlsTracking(video, videoState) {
+    if (videoState.controlListeners) return;
+    const liftChanged = () => {
+      const subtitleEl = state.dom.subtitleEl;
+      if (!subtitleEl || subtitleEl.style.display === 'none') return;
+      if (subtitleEl.dataset.videoId !== videoState.id || !video.isConnected) return;
+      renderSubtitle(video, subtitleEl.textContent);
+    };
+    const scheduleHide = () => {
+      if (videoState.controlsHideTimer) clearTimeout(videoState.controlsHideTimer);
+      videoState.controlsHideTimer = setTimeout(() => {
+        if (video.paused || video.ended) return;
+        if (videoState.controlsVisible) {
+          videoState.controlsVisible = false;
+          liftChanged();
+        }
+      }, SUBTITLE_CONTROLS_IDLE_MS);
+    };
+    const showControls = () => {
+      if (!videoState.controlsVisible) {
+        videoState.controlsVisible = true;
+        liftChanged();
+      }
+      scheduleHide();
+    };
+    const onPlay = () => { videoState.controlsVisible = true; liftChanged(); scheduleHide(); };
+    const onPause = () => {
+      if (videoState.controlsHideTimer) { clearTimeout(videoState.controlsHideTimer); videoState.controlsHideTimer = null; }
+      if (!videoState.controlsVisible) { videoState.controlsVisible = true; liftChanged(); }
+    };
+    const onLeave = () => {
+      if (video.paused || video.ended) return;
+      scheduleHide();
+    };
+    const listeners = [
+      ['play', onPlay],
+      ['playing', onPlay],
+      ['pause', onPause],
+      ['ended', onPause],
+      ['pointermove', showControls],
+      ['mousemove', showControls],
+      ['pointerleave', onLeave],
+      ['mouseleave', onLeave],
+    ];
+    listeners.forEach(([type, fn]) => video.addEventListener(type, fn, { passive: true }));
+    videoState.controlListeners = listeners;
+    if (!video.paused && !video.ended) scheduleHide();
+  }
+
+  function detachControlsTracking(video, videoState) {
+    if (videoState.controlsHideTimer) { clearTimeout(videoState.controlsHideTimer); videoState.controlsHideTimer = null; }
+    const listeners = videoState.controlListeners;
+    if (listeners) {
+      listeners.forEach(([type, fn]) => video.removeEventListener(type, fn));
+      videoState.controlListeners = null;
+    }
+  }
+
   function renderSubtitle(video, text) {
     const subtitleEl = state.dom.subtitleEl;
     if (!subtitleEl || !video.isConnected) return;
@@ -233,11 +303,12 @@
     subtitleEl.dataset.videoId = state.subtitleVideos.get(video)?.id || '';
     subtitleEl.textContent = text;
     subtitleEl.style.left = `${Math.max(8, rect.left + rect.width / 2)}px`;
-    // 译文上移，与画面底部的原文字幕错开；同时不超出视频宽度，避免盖住右侧面板。
-    subtitleEl.style.top = `${Math.max(8, rect.top + 8, rect.bottom - 150)}px`;
+    // 译文上移，与画面底部的原文字幕错开；控件（进度条）出现时额外上移，跟随原生字幕。
+    const lift = state.subtitleVideos.get(video)?.controlsVisible ? SUBTITLE_CONTROL_LIFT : 0;
+    subtitleEl.style.top = `${Math.max(8, rect.top + 8, rect.bottom - SUBTITLE_BOTTOM_OFFSET - lift)}px`;
     subtitleEl.style.maxWidth = `${Math.max(240, Math.min(window.innerWidth * 0.85, 1000, rect.width - 24))}px`;
     subtitleEl.style.transform = 'translateX(-50%)';
-    subtitleEl.style.display = 'block';
+    subtitleEl.style.display = '-webkit-box';
   }
 
   function subtitleGroupsForTrack(track) {
