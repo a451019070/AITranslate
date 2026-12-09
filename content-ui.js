@@ -39,18 +39,26 @@
           display: none;
           box-sizing: border-box;
           max-width: min(85vw, 1000px);
-          padding: 4px 10px;
-          border-radius: 4px;
-          background: rgba(0, 0, 0, .78);
+          text-align: center;
+          pointer-events: none;
+        }
+        .s .s-tran,
+        .s .s-orig {
+          display: -webkit-box;
+          -webkit-box-orient: vertical;
+          -webkit-line-clamp: 2;
+          overflow: hidden;
           color: #fff;
           font: 16px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
-          text-align: center;
-          white-space: normal;
-          -webkit-line-clamp: 2;
-          -webkit-box-orient: vertical;
-          overflow: hidden;
-          text-shadow: 0 1px 2px #000;
-          pointer-events: none;
+          text-shadow: 0 0 2px #000, 0 0 4px #000, 0 1px 2px #000;
+          -webkit-font-smoothing: antialiased;
+        }
+        .s .s-tran {
+          margin-bottom: 3px;
+        }
+        .s .s-orig {
+          font-size: 14px;
+          color: rgba(255, 255, 255, .85);
         }
         .sp {
           position: fixed;
@@ -197,7 +205,10 @@
           <button class="p-action" type="button"></button>
         </div>
       </div>
-      <div class="s" aria-live="polite"></div>
+      <div class="s" aria-live="polite">
+        <div class="s-tran"></div>
+        <div class="s-orig"></div>
+      </div>
       <div class="sp" hidden>
         <div class="sp-hd">
           <strong>整集字幕</strong>
@@ -216,6 +227,8 @@
       pageConfirmButton: null,
       pageModes: null,
       subtitleEl: root.querySelector('.s'),
+      subtitleTranEl: root.querySelector('.s-tran'),
+      subtitleOrigEl: root.querySelector('.s-orig'),
       subtitlePanel: root.querySelector('.sp'),
       subtitlePanelHeader: null,
       subtitlePanelList: null,
