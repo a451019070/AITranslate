@@ -636,9 +636,26 @@
 
   function syncFullscreenHost() {
     if (!state.hostEl) return;
-    const target = document.fullscreenElement || document.documentElement;
-    if (state.hostEl.parentNode !== target) target.appendChild(state.hostEl);
+    // 全屏只渲染 fullscreenElement 子树；用 popover 让 hostEl 进 top layer，
+    // 覆盖在全屏元素（含原生全屏的 <video>）之上，翻译字幕才能显示。
+    const usePopover = state.hostEl.hasAttribute('popover') && typeof state.hostEl.showPopover === 'function';
+    if (document.fullscreenElement) {
+      if (usePopover) {
+        if (!state.hostEl.matches(':popover-open')) {
+          try { state.hostEl.showPopover(); } catch {}
+        }
+      } else if (state.hostEl.parentNode !== document.fullscreenElement) {
+        document.fullscreenElement.appendChild(state.hostEl);
+      }
+    } else {
+      if (usePopover && state.hostEl.matches(':popover-open')) {
+        try { state.hostEl.hidePopover(); } catch {}
+      } else if (!usePopover && state.hostEl.parentNode !== document.documentElement) {
+        document.documentElement.appendChild(state.hostEl);
+      }
+    }
     positionSubtitlePanel();
+    repositionOverlays();
   }
 
   function repositionOverlays() {

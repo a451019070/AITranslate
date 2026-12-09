@@ -9,9 +9,11 @@
 
     const hostEl = document.createElement('div');
     hostEl.setAttribute('data-mytr-host', '');
+    // 全屏时用 popover 进 top layer，覆盖原生全屏的 video。
+    hostEl.setAttribute('popover', 'manual');
     // 全屏覆盖但不拦截鼠标，只有气泡本身可点击
     hostEl.style.cssText =
-      'all:initial;position:fixed;left:0;top:0;right:0;bottom:0;pointer-events:none;z-index:2147483647';
+      'all:initial;position:fixed;display:block;left:0;top:0;right:0;bottom:0;pointer-events:none;z-index:2147483647';
 
     const root = hostEl.attachShadow({ mode: 'open' });
     root.innerHTML = `
