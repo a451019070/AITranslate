@@ -96,17 +96,29 @@
   }
 
   function appendTranslatedContent(container, translation, links) {
-    const re = /\{(\d+)\}/g;
+    const re = /\{(\d+)\}|\{\/(\d+)\}/g;
     let last = 0;
     let match;
+    let open = null;
+    const appendText = (text) => {
+      if (text) (open ? open.el : container).appendChild(document.createTextNode(text));
+    };
     while ((match = re.exec(translation)) !== null) {
-      if (match.index > last) container.appendChild(document.createTextNode(translation.slice(last, match.index)));
-      const link = links && links[Number(match[1])];
-      if (link) container.appendChild(link.cloneNode(true));
-      else container.appendChild(document.createTextNode(match[0]));
+      appendText(translation.slice(last, match.index));
+      if (match[1] !== undefined) {
+        const link = links && links[Number(match[1])];
+        if (link) {
+          const el = link.cloneNode(true);
+          el.textContent = '';
+          (open ? open.el : container).appendChild(el);
+          open = { el, index: Number(match[1]) };
+        }
+      } else if (match[2] !== undefined && open && Number(match[2]) === open.index) {
+        open = null;
+      }
       last = re.lastIndex;
     }
-    if (last < translation.length) container.appendChild(document.createTextNode(translation.slice(last)));
+    appendText(translation.slice(last));
   }
 
   function isPageEntryCurrent({ nodes, sourceText }) {
@@ -168,14 +180,15 @@
       if (node.nodeName === 'BR') return '\n';
       if (links && node.nodeType === Node.ELEMENT_NODE && node.matches(PAGE_PRESERVED_SELECTOR)) {
         const index = links.push(node) - 1;
-        return `{${index}}`;
+        const inner = Array.from(node.childNodes, (child) => paragraphText(child, links)).join('');
+        return `{${index}}${inner}{/${index}}`;
       }
       return Array.from(node.childNodes, (child) => paragraphText(child, links)).join('');
     };
     const addParagraph = (nodes) => {
       const sourceText = nodes.map((node) => node.nodeType === Node.COMMENT_NODE ? '' : node.textContent).join('');
-      // 若原文本身含 {数字}（如格式化字符串），占位符方案会冲突，退回纯文本（不保留链接）。
-      const links = /\{\d+\}/.test(sourceText) ? null : [];
+      // 若原文本身含 {数字} 或 {/数字}（如格式化字符串），占位符方案会冲突，退回纯文本（不保留链接）。
+      const links = /\{\/?\d+\}/.test(sourceText) ? null : [];
       const original = nodes.map((node) => paragraphText(node, links)).join('');
       if (!HAS_LETTER.test(original)) return;
       const parts = [];

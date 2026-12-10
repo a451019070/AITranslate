@@ -14,7 +14,7 @@ const MAX_CHARS = 4000;
 
 const systemPrompt = (target) => `你是专业翻译引擎。把用户发来的文本翻译成${target}。规则：
 1. 只输出译文本身。不要解释、不要加引号、不要加“译文：”之类的前缀、不要复述原文。
-2. 保留原文的换行结构、占位符（如 {0}、%s、{{name}}）、代码片段、URL、专有名词的原始写法。
+2. 保留原文的换行结构、占位符（如 {0}、{/0}、%s、{{name}}）、代码片段、URL、专有名词的原始写法。
 3. 原文如果已经是${target}，原样返回。
 4. 不要输出任何道歉、说明或额外内容。`;
 
@@ -24,7 +24,7 @@ const pagePrompt = (target, sep) => `你是专业翻译引擎。下面给你多�
 规则：
 1. 段数必须与输入完全一致，一段都不能少、不能多、不能合并。
 2. 只输出译文本身：不要 JSON、不要编号、不要解释、不要 Markdown 代码块、不要加引号。
-3. 每段内部保留原文的换行、形如 {0}、{1} 的占位符、URL 和代码写法，不要改动。
+3. 每段内部保留原文的换行、占位符标记（形如 {0}、{/0}）、URL 和代码写法，不要改动。
 4. 已经是${target}的片段原样返回。`;
 
 const PAGE_MENU_ID = 'toggle-page-translation';
@@ -148,6 +148,13 @@ async function translatePageBatch(texts) {
   if (!Array.isArray(texts) || texts.length === 0 || texts.length > 24 ||
       texts.some((text) => typeof text !== 'string' || !text.trim())) return invalid;
 
+  // 单段直接走普通翻译：分隔符协议对“1 段”有歧义，模型容易自行拆段。
+  if (texts.length === 1) {
+    const result = await requestTranslation(texts[0], systemPrompt);
+    if (!result.ok) return result;
+    return { ok: true, texts: [result.text], tokensUsed: result.tokensUsed };
+  }
+
   const sep = makeSeparator();
   const input = texts.join(sep);
   if (input.length > MAX_CHARS) return invalid;
@@ -160,7 +167,7 @@ async function translatePageBatch(texts) {
   if (first) return { ok: true, texts: first, tokensUsed };
 
   // 第一次没过，用更明确的提示重试一次（云端也重试一次，失败才报错；重试可能多计一次费）。
-  const strictPrompt = (target) => `把下面用 ${sep} 分隔的每一段文本翻译成${target}，其余逐字保持不变。保留 {0}、{1} 这类占位符原样。只输出译文，各段之间用完全相同的一个 ${sep} 分隔，段数与顺序必须和输入一致。不要 JSON、不要编号、不要代码块、不要解释、不要引号。已经是${target}的原样返回。`;
+  const strictPrompt = (target) => `把下面用 ${sep} 分隔的每一段文本翻译成${target}，其余逐字保持不变。保留 {0}、{/0} 这类成对占位符标记原样。只输出译文，各段之间用完全相同的一个 ${sep} 分隔，段数与顺序必须和输入一致。不要 JSON、不要编号、不要代码块、不要解释、不要引号。已经是${target}的原样返回。`;
   const retry = await requestTranslation(input, strictPrompt);
   if (retry.ok) {
     tokensUsed = (tokensUsed || 0) + (retry.tokensUsed || 0);
