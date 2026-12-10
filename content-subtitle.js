@@ -54,6 +54,7 @@
     app.ui.ensureUI();
     if (!state.subtitleEnabled) {
       stopSubtitlePrefetchPolling();
+      setNativeSubtitleHidden(false);
       state.subtitleDiscoveryObserver.disconnect();
       state.subtitleVideos.forEach((videoState, video) => {
         videoState.tracks.forEach(({ track, listener }) => track.removeEventListener('cuechange', listener));
@@ -69,6 +70,7 @@
       if (!silent) app.ui.showPageStatus('视频字幕翻译已关闭', '关闭');
       return;
     }
+    setNativeSubtitleHidden(true);
     state.subtitleDiscoveryObserver.observe(document.documentElement, { childList: true, subtree: true });
     discoverSubtitleVideos();
     startSubtitlePrefetchPolling();
@@ -677,16 +679,19 @@
     if (active) renderSubtitle(active[0], active[1].currentOrig, active[1].currentTran);
   }
 
-  // 隐藏浏览器原生字幕，改由扩展渲染双语字幕。
-  // 不改 track.mode（保持 showing），避免站点检测到字幕关闭后 disable 字幕轨。
-  function injectSubtitleStyle() {
-    if (document.getElementById('aitranslate-subtitle-style')) return;
-    const style = document.createElement('style');
-    style.id = 'aitranslate-subtitle-style';
-    style.textContent = 'video::-webkit-media-text-track-display{display:none!important}video::cue{visibility:hidden!important}';
-    document.documentElement.appendChild(style);
+  // 隐藏/恢复浏览器原生字幕。不改 track.mode（保持 showing），避免站点检测到字幕关闭后 disable 字幕轨。
+  function setNativeSubtitleHidden(hidden) {
+    const style = document.getElementById('aitranslate-subtitle-style');
+    if (hidden) {
+      if (style) return;
+      const el = document.createElement('style');
+      el.id = 'aitranslate-subtitle-style';
+      el.textContent = 'video::-webkit-media-text-track-display{display:none!important}video::cue{visibility:hidden!important}';
+      document.documentElement.appendChild(el);
+    } else if (style) {
+      style.remove();
+    }
   }
-  injectSubtitleStyle();
 
   state.subtitleDiscoveryObserver = new MutationObserver(discoverSubtitleVideos);
 
