@@ -9,6 +9,7 @@
     PAGE_CONFIRM_CHARS,
     PAGE_CONFIRM_BATCHES,
     PAGE_SKIP_SELECTOR,
+    PAGE_PRESERVED_SELECTOR,
     HAS_LETTER,
   } = constants;
 
@@ -80,7 +81,7 @@
     output.setAttribute('translate', 'no');
     output.setAttribute('data-mytr-translation', '');
     output.style.cssText = 'display:block;white-space:pre-wrap;margin:0.25em 0;color:inherit;font:inherit;';
-    output.textContent = translation;
+    appendTranslatedContent(output, translation, change.links);
     nodes[nodes.length - 1].after(output);
     change.output = output;
 
@@ -92,6 +93,20 @@
       originalHost.append(...nodes);
       change.originalHost = originalHost;
     }
+  }
+
+  function appendTranslatedContent(container, translation, links) {
+    const re = /\{(\d+)\}/g;
+    let last = 0;
+    let match;
+    while ((match = re.exec(translation)) !== null) {
+      if (match.index > last) container.appendChild(document.createTextNode(translation.slice(last, match.index)));
+      const link = links && links[Number(match[1])];
+      if (link) container.appendChild(link.cloneNode(true));
+      else container.appendChild(document.createTextNode(match[0]));
+      last = re.lastIndex;
+    }
+    if (last < translation.length) container.appendChild(document.createTextNode(translation.slice(last)));
   }
 
   function isPageEntryCurrent({ nodes, sourceText }) {
@@ -147,18 +162,24 @@
       inlineCache.set(node, inline);
       return inline;
     };
-    const paragraphText = (node) => {
+    const paragraphText = (node, links) => {
       if (node.nodeType === Node.TEXT_NODE) return node.data;
       if (node.nodeType === Node.COMMENT_NODE) return '';
       if (node.nodeName === 'BR') return '\n';
-      return Array.from(node.childNodes, paragraphText).join('');
+      if (links && node.nodeType === Node.ELEMENT_NODE && node.matches(PAGE_PRESERVED_SELECTOR)) {
+        const index = links.push(node) - 1;
+        return `{${index}}`;
+      }
+      return Array.from(node.childNodes, (child) => paragraphText(child, links)).join('');
     };
     const addParagraph = (nodes) => {
       const sourceText = nodes.map((node) => node.nodeType === Node.COMMENT_NODE ? '' : node.textContent).join('');
-      const original = nodes.map(paragraphText).join('');
+      // 若原文本身含 {数字}（如格式化字符串），占位符方案会冲突，退回纯文本（不保留链接）。
+      const links = /\{\d+\}/.test(sourceText) ? null : [];
+      const original = nodes.map((node) => paragraphText(node, links)).join('');
       if (!HAS_LETTER.test(original)) return;
       const parts = [];
-      const entry = { id: entryId++, nodes, sourceText, original, parts, remaining: 0 };
+      const entry = { id: entryId++, nodes, sourceText, original, parts, remaining: 0, links };
       for (const part of splitPageText(original)) {
         const index = parts.push(part) - 1;
         const text = part.trim();
@@ -266,7 +287,7 @@
       if (--entry.remaining !== 0) return;
       const translation = entry.parts.join('');
       if (translation === entry.original || !isPageEntryCurrent(entry)) return;
-      const change = { nodes: entry.nodes, sourceText: entry.sourceText, translation };
+      const change = { nodes: entry.nodes, sourceText: entry.sourceText, translation, links: entry.links };
       state.pageChanges.push(change);
       renderPageChange(change, state.pageMode);
     });

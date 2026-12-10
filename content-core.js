@@ -5,7 +5,7 @@
     MAX_CHARS: 4000,
     PAGE_CHUNK_CHARS: 1500,
     PAGE_BATCH_CHARS: 3000,
-    PAGE_BATCH_ITEMS: 24,
+    PAGE_BATCH_ITEMS: 12,
     PAGE_CONFIRM_CHARS: 10000,
     PAGE_CONFIRM_BATCHES: 6,
     SUBTITLE_PRESETS: {
@@ -21,7 +21,8 @@
     SUBTITLE_CONTROL_LIFT: 48,
     // 播放中鼠标静止多久后认为控件已隐藏。
     SUBTITLE_CONTROLS_IDLE_MS: 3000,
-    PAGE_SKIP_SELECTOR: 'script, style, noscript, template, iframe, svg, math, canvas, pre, code, textarea, input, select, [hidden], [aria-hidden="true"], [translate="no"], .notranslate',
+    PAGE_SKIP_SELECTOR: 'script, style, noscript, template, iframe, svg, math, canvas, pre, textarea, input, select, [hidden], [aria-hidden="true"], [translate="no"], .notranslate',
+    PAGE_PRESERVED_SELECTOR: 'a',
     HAS_LETTER: /\p{L}/u,
   };
 
